@@ -1,0 +1,16 @@
+{
+  "name": "research-agent",
+  "version": "1.0.0",
+  "description": "A simple CLI research agent built with LangGraph.js and Google Gemini",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@langchain/google-genai": "^2.3.0",
+    "@langchain/langgraph": "^1.4.12",
+    "dotenv": "^16.6.1",
+    "zod": "^3.25.76"
+  }
+}
