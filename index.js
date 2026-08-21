@@ -1,12 +1,12 @@
-// CLI entry point.
-// Usage: node index.js "your research question here"
+// entry point.
 import "dotenv/config";
+import readlineSync from "readline-sync";
 import { runResearch } from "./graph.js";
 
-const question = process.argv.slice(2).join(" ");
+const question = readlineSync.question("Enter your research question: ").trim();
 
 if (!question) {
-  console.log('Usage: node index.js "your research question here"');
+  console.log("No question provided. Exiting.");
   process.exit(1);
 }
 
