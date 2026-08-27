@@ -10,8 +10,12 @@ const critiqueModel = model.withStructuredOutput(
     good_enough: z.boolean().describe("true if the summary fully answers the question"),
     better_query: z.string().describe("a better search query, or empty string if good_enough"),
   }),
+
+  //used to name the internal tool schema sent to the model API.
   { name: "critique_output" }
 );
+
+//Schema .describe() text gets sent to the model as part of the tool/function schema, so the model reads that description and follows it.
 
 export async function critiqueNode(state) {
   console.log("🔍 Checking if the summary is good enough...");

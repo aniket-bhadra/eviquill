@@ -10,4 +10,6 @@ if (!question) {
   process.exit(1);
 }
 
+
+
 await runResearch(question);
