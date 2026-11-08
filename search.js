@@ -7,8 +7,13 @@ export async function searchWeb(query, perspective) {
       api_key: process.env.TAVILY_API_KEY,
       query,
       max_results: 3,
+
     }),
   });
+
+
+
+  
 
   if (!response.ok) {
     throw new Error(`Tavily search failed: ${response.status}`);
