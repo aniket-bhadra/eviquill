@@ -37,32 +37,65 @@ function parseAudit(text) {
   return AuditSchema.parse(JSON.parse(clean.slice(start, end + 1)));
 }
 
-// Make text easy to compare: lowercase, no quote marks, single spaces.
+// Make text easy to compare: lowercase, plain quotes and dashes, single spaces.
 function normalize(text) {
-  return text.toLowerCase().replace(/["“”]/g, "").replace(/\s+/g, " ").trim();
+  return text
+    .toLowerCase()
+    .replace(/[’‘]/g, "'")
+    .replace(/["“”]/g, "")
+    .replace(/[‐‑–—]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
-// THE REAL CHECK (plain code, not an LLM):
-// is this quote really inside the source text?
-function quoteIsReal(quote, sourceText) {
+// CHECK 1 (plain code, not an LLM):
+// Returns "" if the quote is really inside the source text.
+// Otherwise returns the reason or the first piece that was NOT found.
+function missingPiece(quote, sourceText) {
   // A question is a title, not evidence.
-  if (quote.trim().endsWith("?")) return false;
+  if (quote.trim().endsWith("?"))
+    return "the quote is a question, not evidence";
 
   const source = normalize(sourceText);
 
-  // The model sometimes joins two passages with "[...]" or "...".
+  // The model sometimes joins passages with "[...]" or "...".
   // Check each piece on its own.
   const pieces = quote
     .split(/\[\.\.\.\]|\.\.\.|…/)
     .map(normalize)
     .filter((piece) => piece.length > 0);
 
-  if (pieces.length === 0) return false;
-  return pieces.every((piece) => piece.length >= 15 && source.includes(piece));
+  if (pieces.length === 0) return "the quote is empty";
+
+  for (const piece of pieces) {
+    if (piece.length < 15) return `piece too short: "${piece}"`;
+    if (!source.includes(piece))
+      return `not found in source: "${piece.slice(0, 70)}"`;
+  }
+
+  return "";
+}
+
+// "65 percent" and "65 %" both become "65%", so they can be compared.
+function squashNumbers(text) {
+  return normalize(text)
+    .replace(/\s*percent/g, "%")
+    .replace(/\s+%/g, "%");
+}
+
+// CHECK 2 (plain code):
+// Every percentage or decimal number in the claim must also appear in the quote.
+// Returns "" if all are there, otherwise the reason.
+function numberNotInQuote(claim, quote) {
+  const numbers = squashNumbers(claim).match(/\d[\d,]*\.?\d*%|\d+\.\d+/g) || [];
+  const quoteText = squashNumbers(quote);
+
+  const missing = numbers.find((n) => !quoteText.includes(n));
+  return missing ? `number not in the quote: "${missing}"` : "";
 }
 
 export async function verifyNode(state) {
-  console.log("🔗 Auditing every claim against the sources...");
+  console.log("🔗 Auditing the key claims against the sources...");
 
   const sourcesText = state.results
     .map(
@@ -75,11 +108,14 @@ export async function verifyNode(state) {
 You are a strict fact checker.
 
 Take the 5 to 10 most important factual claims from the REPORT.
+Each claim must be ONE short fact (under 25 words), written in the REPORT's own words.
 For each claim, find it in the SOURCES and decide:
 - verdict: "supported", "contradicted", or "unsupported"
 - source_url: the URL of the source you used
-- quote: words copied EXACTLY from that source (no changes, no "...")
+- quote: ONE passage copied EXACTLY from that source. No changes, no "...", no "[...]".
+  The quote must directly say the claim.
 
+If a source says the OPPOSITE of the claim, use verdict "contradicted".
 If no source says it, use verdict "unsupported" and empty strings.
 Never invent quotes or URLs.
 
@@ -117,18 +153,25 @@ ${sourcesText}
     };
   }
 
-  // Check every quote with code. A fake quote becomes "unsupported".
+  // Check every quote with code. A fake or weak quote becomes "unsupported".
   const claims = audit.claims.map((c) => {
     if (c.verdict === "unsupported") return { ...c, note: "" };
 
     const source = state.results.find((r) => r.url === c.source_url);
-    if (!source || !quoteIsReal(c.quote, source.text)) {
+    if (!source) {
       return {
         ...c,
         verdict: "unsupported",
-        note: "quote not found in source",
+        note: "source URL is not one of our sources",
       };
     }
+
+    const problem =
+      missingPiece(c.quote, source.text) || numberNotInQuote(c.claim, c.quote);
+    if (problem) {
+      return { ...c, verdict: "unsupported", note: problem };
+    }
+
     return { ...c, note: "" };
   });
 

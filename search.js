@@ -4,6 +4,24 @@
 const USE_FULL_PAGE = false;
 const MAX_CHARS = 1500;
 
+// Sources we never use: videos, student uploads, blogs, social posts.
+const BLOCKED = [
+  "youtube.com",
+  "youtu.be",
+  "studocu.com",
+  "docsity.com",
+  "medium.com",
+  "quora.com",
+  "reddit.com",
+  "facebook.com",
+  "tiktok.com",
+  "instagram.com",
+];
+
+function isBlocked(url) {
+  return BLOCKED.some((domain) => url.includes(domain));
+}
+
 // Search Tavily for one query.
 export async function searchWeb(query, perspective) {
   const response = await fetch("https://api.tavily.com/search", {
@@ -12,7 +30,7 @@ export async function searchWeb(query, perspective) {
     body: JSON.stringify({
       api_key: process.env.TAVILY_API_KEY,
       query,
-      max_results: 3,
+      max_results: 5, // ask for extra, because some will be blocked
       include_raw_content: USE_FULL_PAGE,
     }),
   });
@@ -23,16 +41,20 @@ export async function searchWeb(query, perspective) {
 
   const data = await response.json();
 
+  // Drop blocked sites, keep the first 3.
   // "text" is the text every later node reads and the quote checker uses.
-  return (data.results ?? []).map((r) => ({
-    title: r.title,
-    url: r.url,
-    perspective,
-    text:
-      USE_FULL_PAGE && r.raw_content
-        ? r.raw_content.slice(0, MAX_CHARS)
-        : r.content,
-  }));
+  return (data.results ?? [])
+    .filter((r) => !isBlocked(r.url))
+    .slice(0, 3)
+    .map((r) => ({
+      title: r.title,
+      url: r.url,
+      perspective,
+      text:
+        USE_FULL_PAGE && r.raw_content
+          ? r.raw_content.slice(0, MAX_CHARS)
+          : r.content,
+    }));
 }
 
 // LangGraph search node.
@@ -77,3 +99,5 @@ export async function searchNode(state) {
 
   return { results: unique, attempts: state.attempts + 1 };
 }
+
+//blocklist because some sources in test runs weren’t real evidence: a YouTube Short, a student thesis on Docsity, and Studocu and Medium posts. The audit counted them as sources, so they made the report look more solid than it was.

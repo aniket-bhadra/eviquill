@@ -1,6 +1,38 @@
 import { callLLM } from "./llmCall.js";
 import { summaryModel, summaryBackup } from "./model.js";
 
+// Models write citations in different ways: 【3】, 【https://...】, 【Medical News Today】.
+// This turns all of them into normal Markdown links, using the real URLs from our sources.
+function fixCitations(text, results) {
+  return text.replace(/【([^】]+)】/g, (match, inside) => {
+    const label = inside.replace(/^\d+†/, "").trim();
+
+    // 【https://...】 -> [source](https://...)
+    if (label.startsWith("http")) return `[source](${label})`;
+
+    // 【3】 -> link to source number 3
+    if (/^\d+$/.test(label)) {
+      const source = results[Number(label) - 1];
+      return source ? `[${label}](${source.url})` : match;
+    }
+
+    // 【Medical News Today】 -> find the source whose title or web address contains that name
+    const name = label.toLowerCase();
+    const squashed = name.replace(/[^a-z0-9]/g, "");
+    if (!squashed) return match;
+
+    const source = results.find(
+      (r) =>
+        (r.title || "").toLowerCase().includes(name) ||
+        r.url
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, "")
+          .includes(squashed),
+    );
+    return source ? `[${label}](${source.url})` : match;
+  });
+}
+
 // Write the research report from all collected sources.
 export async function summarizeNode(state) {
   console.log("📝 Writing the report...");
@@ -25,7 +57,8 @@ Rules:
 - Use short headings and bullet points. No tables.
 - Cover supporting AND opposing evidence.
 - Say clearly where sources disagree.
-- Link every factual claim to its source with a Markdown link like [name](url).
+- Cite sources ONLY as Markdown links, like [Harvard](https://example.com/page).
+- Never cite with numbers like [1] or 【1】. Refer to sources by name.
 - Use only URLs from the sources. Never invent facts or URLs.
 - Mention missing evidence or limitations.
 - If the evidence is not enough, say so.
@@ -40,5 +73,5 @@ Write a clear, structured report.
 `;
 
   const response = await callLLM(summaryModel, summaryBackup, prompt);
-  return { summary: String(response.content) };
+  return { summary: fixCitations(String(response.content), state.results) };
 }
