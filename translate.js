@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { callOne } from "./llmCall.js";
+import { callLLM } from "./llmCall.js";
 import { translatorModel, translatorBackup } from "./model.js";
 
 // The LLM must answer in this shape: a list of English search queries.
@@ -27,6 +27,9 @@ const backupPlanner = translatorBackup.withStructuredOutput(PlanSchema, {
   name: "search_plan",
 });
 
+// A plan is usable only if it has at least one query.
+const hasQueries = (plan) => plan && plan.queries && plan.queries.length > 0;
+
 // Turns the user's question into 3 search queries, one for each perspective.
 export async function translateNode(state) {
   console.log("🌐 Planning the search queries...");
@@ -45,37 +48,20 @@ QUESTION:
 ${state.question}
 `;
 
-  // Try the main planner, then the backup.
-  // An empty answer counts as a failure too.
-  let plan = null;
-  for (const planner of [mainPlanner, backupPlanner]) {
-    try {
-      const result = await callOne(planner, prompt);
-      if (result && result.queries && result.queries.length > 0) {
-        plan = result;
-        break;
-      }
-      console.log(
-        "   ⚠️  Planner gave an empty answer. Trying the next model...",
-      );
-    } catch (error) {
-      console.log(
-        `   ⚠️  Planner failed: ${String(error.message).slice(0, 80)}`,
-      );
-    }
-  }
+  try {
+    const plan = await callLLM(mainPlanner, backupPlanner, prompt, hasQueries);
 
-  // Both failed: search with the question as-is.
-  if (!plan) {
-    console.log("   ⚠️  Planning failed, using the question as-is.");
+    plan.queries.forEach((q) =>
+      console.log(`   • ${q.perspective}: "${q.query}"`),
+    );
+    return { queries: plan.queries };
+  } catch (error) {
+    // Both models failed: search with the question as-is.
+    console.log(
+      `   ⚠️  Planning failed (${String(error.message).slice(0, 80)}). Using the question as-is.`,
+    );
     return {
       queries: [{ perspective: "General evidence", query: state.question }],
     };
   }
-
-  plan.queries.forEach((q) =>
-    console.log(`   • ${q.perspective}: "${q.query}"`),
-  );
-
-  return { queries: plan.queries };
 }

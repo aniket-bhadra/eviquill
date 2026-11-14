@@ -20,14 +20,26 @@ export async function callOne(model, input) {
   }
 }
 
-// Try the main model, if it fails try the backup.
-export async function callLLM(mainModel, backupModel, input) {
+// Try the main model, if it fails (or gives an unusable answer) try the backup.
+// isGood is optional: a function that says if an answer is usable.
+export async function callLLM(
+  mainModel,
+  backupModel,
+  input,
+  isGood = () => true,
+) {
   try {
-    return await callOne(mainModel, input);
+    const result = await callOne(mainModel, input);
+    if (isGood(result)) return result;
+    console.log("   ⚠️  Main model gave an unusable answer. Trying backup...");
   } catch (error) {
     console.log(
       `   ⚠️  Main model failed (${String(error.message).slice(0, 80)}). Trying backup...`,
     );
-    return await callOne(backupModel, input);
   }
+
+  const result = await callOne(backupModel, input);
+  if (!isGood(result))
+    throw new Error("backup model also gave an unusable answer");
+  return result;
 }

@@ -20,6 +20,7 @@ const JudgeSchema = z.object({
   results: z.array(
     z.object({
       number: z.number(),
+      reason: z.string(),
       answer: z.enum(["yes", "partly", "no"]),
     }),
   ),
@@ -44,7 +45,10 @@ function parseJson(text, schema) {
   const end = clean.lastIndexOf("}");
   if (start === -1 || end === -1)
     throw new Error("no JSON found in the answer");
-  return schema.parse(JSON.parse(clean.slice(start, end + 1)));
+
+  // A stray line break inside a quote breaks JSON, so turn control characters into spaces.
+  const json = clean.slice(start, end + 1).replace(/[\u0000-\u001F]+/g, " ");
+  return schema.parse(JSON.parse(json));
 }
 
 // Make text easy to compare: lowercase, plain quotes and dashes, single spaces.
@@ -105,8 +109,8 @@ function numberNotInQuote(claim, quote) {
 }
 
 // CHECK 3 (a second model, on purpose a different one from the auditor):
-// does the quote really say the WHOLE claim?
-// Returns a list like ["yes", "partly", "no"] in the same order as the claims,
+// does the quote really say the claim?
+// Returns a list like [{ answer: "yes", reason: "..." }] in the same order as the claims,
 // or null if the check failed.
 async function judgeClaims(claims) {
   const items = claims
@@ -116,15 +120,16 @@ async function judgeClaims(claims) {
   const prompt = `
 You check claims against quotes.
 
-For each numbered item, answer whether the QUOTE says the whole CLAIM:
-- "yes": the quote says everything in the claim, including every number and detail
-- "partly": the quote says only part of the claim
-- "no": the quote does not say the claim, or says something else
+For each numbered item, decide whether the QUOTE supports the CLAIM:
+- "yes": the quote says the same thing as the claim. Different wording is fine.
+- "partly": the claim has a specific number, name, time period or condition that the quote does not contain.
+- "no": the quote is about something else, or says the opposite.
 
 Judge ONLY from the quote. Do not use your own knowledge.
+For each item, first write a short reason (under 20 words), then the answer.
 
 Reply with ONLY valid JSON, nothing else, in exactly this shape:
-{"results":[{"number":1,"answer":"yes"}]}
+{"results":[{"number":1,"reason":"...","answer":"yes"}]}
 
 ITEMS:
 ${items}
@@ -134,7 +139,11 @@ ${items}
     const response = await callOne(geminiLite, prompt);
     const judged = parseJson(textOf(response.content), JudgeSchema);
     return claims.map(
-      (_, i) => judged.results.find((r) => r.number === i + 1)?.answer ?? "yes",
+      (_, i) =>
+        judged.results.find((r) => r.number === i + 1) ?? {
+          answer: "yes",
+          reason: "",
+        },
     );
   } catch (error) {
     console.log(
@@ -237,14 +246,18 @@ ${sourcesText}
       claims = claims.map((c) => {
         if (c.verdict !== "supported") return c;
 
-        const answer = answers[n++];
+        const { answer, reason } = answers[n++];
         if (answer === "yes") return c;
 
-        const note =
+        const what =
           answer === "partly"
             ? "the quote says only part of the claim"
             : "the quote does not say the claim";
-        return { ...c, verdict: "unsupported", note };
+        return {
+          ...c,
+          verdict: "unsupported",
+          note: reason ? `${what}: ${reason}` : what,
+        };
       });
     }
   }
