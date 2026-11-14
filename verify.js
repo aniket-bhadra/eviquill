@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { callOne } from "./llmCall.js";
-import { verifierModel, verifierBackup } from "./model.js";
+import { verifierModel, verifierBackup, geminiLite } from "./model.js";
 import { formatAudit } from "./report.js";
 
 // The audit must look like this.
@@ -11,6 +11,16 @@ const AuditSchema = z.object({
       verdict: z.enum(["supported", "contradicted", "unsupported"]),
       source_url: z.string(),
       quote: z.string(),
+    }),
+  ),
+});
+
+// The meaning check must look like this.
+const JudgeSchema = z.object({
+  results: z.array(
+    z.object({
+      number: z.number(),
+      answer: z.enum(["yes", "partly", "no"]),
     }),
   ),
 });
@@ -28,13 +38,13 @@ function textOf(content) {
 
 // Models sometimes add thinking text or ```json around the answer.
 // Cut out just the { ... } part, then check it with zod.
-function parseAudit(text) {
+function parseJson(text, schema) {
   const clean = text.replace(/<think>[\s\S]*?<\/think>/g, "");
   const start = clean.indexOf("{");
   const end = clean.lastIndexOf("}");
   if (start === -1 || end === -1)
     throw new Error("no JSON found in the answer");
-  return AuditSchema.parse(JSON.parse(clean.slice(start, end + 1)));
+  return schema.parse(JSON.parse(clean.slice(start, end + 1)));
 }
 
 // Make text easy to compare: lowercase, plain quotes and dashes, single spaces.
@@ -94,6 +104,46 @@ function numberNotInQuote(claim, quote) {
   return missing ? `number not in the quote: "${missing}"` : "";
 }
 
+// CHECK 3 (a second model, on purpose a different one from the auditor):
+// does the quote really say the WHOLE claim?
+// Returns a list like ["yes", "partly", "no"] in the same order as the claims,
+// or null if the check failed.
+async function judgeClaims(claims) {
+  const items = claims
+    .map((c, i) => `${i + 1}. CLAIM: ${c.claim}\n   QUOTE: ${c.quote}`)
+    .join("\n\n");
+
+  const prompt = `
+You check claims against quotes.
+
+For each numbered item, answer whether the QUOTE says the whole CLAIM:
+- "yes": the quote says everything in the claim, including every number and detail
+- "partly": the quote says only part of the claim
+- "no": the quote does not say the claim, or says something else
+
+Judge ONLY from the quote. Do not use your own knowledge.
+
+Reply with ONLY valid JSON, nothing else, in exactly this shape:
+{"results":[{"number":1,"answer":"yes"}]}
+
+ITEMS:
+${items}
+`;
+
+  try {
+    const response = await callOne(geminiLite, prompt);
+    const judged = parseJson(textOf(response.content), JudgeSchema);
+    return claims.map(
+      (_, i) => judged.results.find((r) => r.number === i + 1)?.answer ?? "yes",
+    );
+  } catch (error) {
+    console.log(
+      `   ⚠️  Meaning check skipped: ${String(error.message).slice(0, 80)}`,
+    );
+    return null;
+  }
+}
+
 export async function verifyNode(state) {
   console.log("🔗 Auditing the key claims against the sources...");
 
@@ -135,7 +185,7 @@ ${sourcesText}
   for (const model of [verifierModel, verifierBackup]) {
     try {
       const response = await callOne(model, prompt);
-      audit = parseAudit(textOf(response.content));
+      audit = parseJson(textOf(response.content), AuditSchema);
       break;
     } catch (error) {
       console.log(
@@ -153,8 +203,8 @@ ${sourcesText}
     };
   }
 
-  // Check every quote with code. A fake or weak quote becomes "unsupported".
-  const claims = audit.claims.map((c) => {
+  // Checks 1 and 2 (code): a fake or weak quote becomes "unsupported".
+  let claims = audit.claims.map((c) => {
     if (c.verdict === "unsupported") return { ...c, note: "" };
 
     const source = state.results.find((r) => r.url === c.source_url);
@@ -174,6 +224,30 @@ ${sourcesText}
 
     return { ...c, note: "" };
   });
+
+  // Check 3 (second model): only claims that passed so far are checked for meaning.
+  const toJudge = claims.filter((c) => c.verdict === "supported");
+
+  if (toJudge.length > 0) {
+    console.log("🧠 Checking that each quote really says its claim...");
+    const answers = await judgeClaims(toJudge);
+
+    if (answers) {
+      let n = 0;
+      claims = claims.map((c) => {
+        if (c.verdict !== "supported") return c;
+
+        const answer = answers[n++];
+        if (answer === "yes") return c;
+
+        const note =
+          answer === "partly"
+            ? "the quote says only part of the claim"
+            : "the quote does not say the claim";
+        return { ...c, verdict: "unsupported", note };
+      });
+    }
+  }
 
   return {
     claims,

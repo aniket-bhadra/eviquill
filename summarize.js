@@ -1,11 +1,21 @@
 import { callLLM } from "./llmCall.js";
 import { summaryModel, summaryBackup } from "./model.js";
 
+// Letters and digits only, lowercase.
+// "Weight‑Loss" and "Weight-Loss" become the same text.
+function squash(text) {
+  return text.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
 // Models write citations in different ways: 【3】, 【https://...】, 【Medical News Today】.
 // This turns all of them into normal Markdown links, using the real URLs from our sources.
 function fixCitations(text, results) {
   return text.replace(/【([^】]+)】/g, (match, inside) => {
-    const label = inside.replace(/^\d+†/, "").trim();
+    // Remove a leading "3†" and a trailing "..." or "…"
+    const label = inside
+      .replace(/^\d+†/, "")
+      .replace(/(\.\.\.|…)\s*$/, "")
+      .trim();
 
     // 【https://...】 -> [source](https://...)
     if (label.startsWith("http")) return `[source](${label})`;
@@ -17,17 +27,13 @@ function fixCitations(text, results) {
     }
 
     // 【Medical News Today】 -> find the source whose title or web address contains that name
-    const name = label.toLowerCase();
-    const squashed = name.replace(/[^a-z0-9]/g, "");
-    if (!squashed) return match;
+    const wanted = squash(label);
+    if (!wanted) return match;
 
     const source = results.find(
       (r) =>
-        (r.title || "").toLowerCase().includes(name) ||
-        r.url
-          .toLowerCase()
-          .replace(/[^a-z0-9]/g, "")
-          .includes(squashed),
+        squash(r.title || "").includes(wanted) ||
+        squash(r.url).includes(wanted),
     );
     return source ? `[${label}](${source.url})` : match;
   });
