@@ -16,7 +16,7 @@ import { saveReport } from "./report.js";
 
 // Shared state passed between nodes.
 const ResearchState = Annotation.Root({
-  question: Annotation(), // original question, any language
+  question: Annotation(), // original question
   queries: Annotation(), // the 3 planned English queries
   results: Annotation(), // all sources collected so far
   summary: Annotation(), // the report written by the LLM

@@ -4,10 +4,14 @@ import { runResearch } from "./graph.js";
 
 while (true) {
   const question = readlineSync
-    .question("\nEnter your research question (or press Enter to exit): ")
+    .question(
+      "\nEnter your research question in English (type exit or press Enter to quit): ",
+    )
     .trim();
 
-  if (!question) {
+  // Quit on an empty line, "exit", or "quit".
+  const word = question.toLowerCase();
+  if (!question || word === "exit" || word === "quit") {
     console.log("Exiting research agent.");
     break;
   }
@@ -19,3 +23,6 @@ while (true) {
     console.log("You can try another question.");
   }
 }
+
+// Make sure the program really stops, even if a network connection is still open.
+process.exit(0);

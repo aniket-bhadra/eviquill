@@ -71,5 +71,6 @@ export const summaryBackup = gptOss20b;
 export const critiqueModel = geminiLite;
 export const critiqueBackup = gemma;
 
+// Qwen first. Gemini is the backup because Groq's size limits are small.
 export const verifierModel = qwen;
-export const verifierBackup = gptOss120b;
+export const verifierBackup = geminiLite;
