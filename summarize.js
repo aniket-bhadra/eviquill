@@ -7,6 +7,8 @@ function squash(text) {
   return text.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
+
+
 // Models write citations in different ways: 【3】, 【https://...】, 【Medical News Today】.
 // This turns all of them into normal Markdown links, using the real URLs from our sources.
 function fixCitations(text, results) {
