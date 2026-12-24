@@ -20,26 +20,36 @@ export async function callOne(model, input) {
   }
 }
 
-// Try the main model, if it fails (or gives an unusable answer) try the backup.
+// Try the main model; if it fails (or gives an unusable answer), try the backups
+// in order. `backups` can be one model or a list of models.
 // isGood is optional: a function that says if an answer is usable.
 export async function callLLM(
   mainModel,
-  backupModel,
+  backups,
   input,
   isGood = () => true,
 ) {
-  try {
-    const result = await callOne(mainModel, input);
-    if (isGood(result)) return result;
-    console.log("   ⚠️  Main model gave an unusable answer. Trying backup...");
-  } catch (error) {
-    console.log(
-      `   ⚠️  Main model failed (${String(error.message).slice(0, 80)}). Trying backup...`,
-    );
+  const list = Array.isArray(backups) ? backups : [backups];
+  const models = [mainModel, ...list].filter(Boolean);
+  let lastError = null;
+
+  for (let i = 0; i < models.length; i++) {
+    const label = i === 0 ? "Main model" : "Backup model";
+    const hasNext = i < models.length - 1;
+    try {
+      const result = await callOne(models[i], input);
+      if (isGood(result)) return result;
+      console.log(
+        `   ⚠️  ${label} gave an unusable answer.${hasNext ? " Trying next..." : ""}`,
+      );
+      lastError = new Error("model gave an unusable answer");
+    } catch (error) {
+      console.log(
+        `   ⚠️  ${label} failed (${String(error.message).slice(0, 80)}).${hasNext ? " Trying next..." : ""}`,
+      );
+      lastError = error;
+    }
   }
 
-  const result = await callOne(backupModel, input);
-  if (!isGood(result))
-    throw new Error("backup model also gave an unusable answer");
-  return result;
+  throw lastError ?? new Error("no model available");
 }

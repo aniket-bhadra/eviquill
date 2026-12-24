@@ -1,4 +1,4 @@
-// All models live here. Every node picks a model from this file.
+// All models live here. Every node picks its main and backup model(s) from this file.
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { ChatGroq } from "@langchain/groq";
 import { ChatOpenAI } from "@langchain/openai";
@@ -31,9 +31,9 @@ export const qwen = new ChatGroq({
   apiKey: process.env.GROQ_API_KEY,
   temperature: 0,
   maxRetries: 0,
-  // Qwen thinks A LOT on max effort. "medium" keeps it fast.
-  // If Groq rejects this line, delete it.
-  modelKwargs: { reasoning_effort: "medium" },
+  // Free tier has only 8K tokens/min. "low" keeps reasoning tokens small;
+  // "medium" made audit prompts exceed the limit.
+  modelKwargs: { reasoning_effort: "low" },
 });
 
 // ---------- Cloudflare (Gemma 4) ----------
@@ -45,7 +45,7 @@ export const gemma = new ChatOpenAI({
   model: "@cf/google/gemma-4-26b-a4b-it",
   apiKey: process.env.CLOUDFLARE_API_TOKEN,
   temperature: 0,
-  maxTokens: 600,
+  maxTokens: 4096,
   maxRetries: 0,
   configuration: {
     baseURL: CF_URL,
@@ -61,16 +61,34 @@ export const gemma = new ChatOpenAI({
 });
 
 // ---------- Which node uses which model ----------
-// Each node has a main model and a backup (used if the main one fails).
+// Each node has a main model and one or more backups (used if the previous one
+// fails or gives an unusable answer). Backups are ordered and spread across
+// providers, so one rate limit or outage does not stop the pipeline.
+//
+// Why this split: Groq's free tier is only 10 requests/min and 8K tokens/min
+// per model. 12 source-notes calls and a huge audit prompt do not fit there,
+// so Gemini handles those (it already did as backup), Groq handles the few
+// calls that fit its limit, and Cloudflare Gemma is the fallback everywhere.
+
 export const translatorModel = gemma;
 export const translatorBackup = geminiLite;
 
-export const summaryModel = gptOss120b;
-export const summaryBackup = gptOss20b;
+// Notes: one call per source, so use Gemini main; Gemma + Groq as backups.
+export const notesModel = geminiLite;
+export const notesBackup = [gemma, gptOss20b];
+
+// Writer: Gemini is reliable for longer report prompts; Groq + Gemma as backups.
+// (Groq gpt-oss-120b sometimes returned an empty report for these prompts.)
+export const summaryModel = geminiLite;
+export const summaryBackup = [gptOss120b, gemma];
 
 export const critiqueModel = geminiLite;
 export const critiqueBackup = gemma;
 
-// Qwen first. Gemini is the backup because Groq's size limits are small.
-export const verifierModel = qwen;
-export const verifierBackup = geminiLite;
+// Audit: Gemini handles the prompt size; Qwen + Gemma as backups.
+export const verifierModel = geminiLite;
+export const verifierBackup = [qwen, gemma];
+
+// Meaning check uses a different model from the auditor on purpose.
+export const judgeModel = gptOss120b;
+export const judgeBackup = [gemma, geminiLite];
