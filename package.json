@@ -4,15 +4,21 @@
   "description": "A CLI research agent built with LangGraph.js that audits every claim against its sources",
   "type": "module",
   "main": "index.js",
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+  },
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "eval": "node eval.js"
   },
   "dependencies": {
     "@langchain/google-genai": "^2.3.4",
     "@langchain/groq": "^1.3.1",
     "@langchain/langgraph": "^1.4.12",
     "@langchain/openai": "^1.8.4",
+    "@mozilla/readability": "^0.6.0",
     "dotenv": "^16.6.1",
+    "jsdom": "^31.3.0",
     "readline-sync": "^1.4.10",
     "zod": "^3.25.76"
   }

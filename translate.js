@@ -1,21 +1,27 @@
 import { z } from "zod";
 import { callLLM } from "./llmCall.js";
 import { translatorModel, translatorBackup } from "./model.js";
+import { MAX_QUERIES, MAX_SUB_QUESTIONS } from "./config.js";
 
-// The LLM must answer in this shape: a list of English search queries.
+// The LLM must answer in this shape: sub-questions + English search queries.
 const PlanSchema = z.object({
+  sub_questions: z
+    .array(z.string())
+    .describe(
+      "4 to 5 short sub-questions that together answer the user's question",
+    ),
   queries: z
     .array(
       z.object({
         perspective: z
           .string()
           .describe(
-            "exactly one of: General evidence, Supporting evidence, Opposing evidence",
+            "exactly one of: General evidence, Supporting evidence, Opposing evidence, Additional angle",
           ),
         query: z.string().describe("a short English web search query"),
       }),
     )
-    .describe("exactly 3 queries: one general, one supporting, one opposing"),
+    .describe("exactly 4 queries covering the sub-questions from different angles"),
 });
 
 // Gemma needs method "functionCalling" for structured output.
@@ -30,17 +36,42 @@ const backupPlanner = translatorBackup.withStructuredOutput(PlanSchema, {
 // A plan is usable only if it has at least one query.
 const hasQueries = (plan) => plan && plan.queries && plan.queries.length > 0;
 
-// Turns the user's question into 3 search queries, one for each perspective.
+// Keep the plan tidy even if the model ignores the "exactly 4" instruction.
+function cleanPlan(plan, question) {
+  const subQuestions = (plan.sub_questions ?? [])
+    .map((q) => q.trim())
+    .filter(Boolean)
+    .slice(0, MAX_SUB_QUESTIONS);
+
+  const queries = (plan.queries ?? [])
+    .map((q) => ({
+      perspective: (q.perspective || "General evidence").trim(),
+      query: (q.query || "").trim(),
+    }))
+    .filter((q) => q.query.length > 0)
+    .slice(0, MAX_QUERIES);
+
+  if (subQuestions.length === 0) subQuestions.push(question);
+  if (queries.length === 0)
+    queries.push({ perspective: "General evidence", query: question });
+
+  return { subQuestions, queries };
+}
+
+// Turns the user's question into sub-questions and search queries.
 export async function translateNode(state) {
-  console.log("🌐 Planning the search queries...");
+  console.log("🌐 Planning the research...");
 
   const prompt = `
 The user asked a research question.
 
-Write 3 short English web search queries for it:
-1. General evidence: neutral, answers the question directly
-2. Supporting evidence: finds evidence that supports the main claim
-3. Opposing evidence: finds criticism, counterarguments, or limitations
+1. Break it into 4 to 5 short sub-questions that together give a full answer
+   (include facts, causes, numbers, and both sides where relevant).
+2. Write exactly 4 short English web search queries for it, each from a different angle:
+   1. General evidence: neutral, answers the question directly
+   2. Supporting evidence: finds evidence that supports the main claim
+   3. Opposing evidence: finds criticism, counterarguments, or limitations
+   4. Additional angle: recent data, a mechanism, or an important missing detail
 
 Keep names and technical terms from the question.
 
@@ -50,17 +81,22 @@ ${state.question}
 
   try {
     const plan = await callLLM(mainPlanner, backupPlanner, prompt, hasQueries);
+    const cleaned = cleanPlan(plan, state.question);
 
-    plan.queries.forEach((q) =>
+    cleaned.subQuestions.forEach((q, i) =>
+      console.log(`   ${i + 1}. ${q}`),
+    );
+    cleaned.queries.forEach((q) =>
       console.log(`   • ${q.perspective}: "${q.query}"`),
     );
-    return { queries: plan.queries };
+    return { subQuestions: cleaned.subQuestions, queries: cleaned.queries };
   } catch (error) {
     // Both models failed: search with the question as-is.
     console.log(
       `   ⚠️  Planning failed (${String(error.message).slice(0, 80)}). Using the question as-is.`,
     );
     return {
+      subQuestions: [state.question],
       queries: [{ perspective: "General evidence", query: state.question }],
     };
   }
