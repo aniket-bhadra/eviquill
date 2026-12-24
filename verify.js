@@ -1,16 +1,25 @@
 import { z } from "zod";
-import { callOne } from "./llmCall.js";
-import { verifierModel, verifierBackup, geminiLite } from "./model.js";
+import { callOne, callLLM } from "./llmCall.js";
+import {
+  verifierModel,
+  verifierBackup,
+  judgeModel,
+  judgeBackup,
+} from "./model.js";
 import { formatAudit } from "./report.js";
+import { parseJson, textOf } from "./jsonHelpers.js";
+import { missingPiece, numberNotInQuote } from "./checks.js";
 
-// The audit must look like this.
+// The audit must look like this. The report is split into numbered sentences
+// by code first, so the model has to give a verdict for every number.
 const AuditSchema = z.object({
   claims: z.array(
     z.object({
-      claim: z.string(),
-      verdict: z.enum(["supported", "contradicted", "unsupported"]),
-      source_url: z.string(),
-      quote: z.string(),
+      number: z.coerce.number(),
+      verdict: z.enum(["supported", "contradicted", "unsupported", "not_a_claim"]),
+      source_url: z.string().default(""),
+      quote: z.string().default(""),
+      reason: z.string().default(""),
     }),
   ),
 });
@@ -19,93 +28,84 @@ const AuditSchema = z.object({
 const JudgeSchema = z.object({
   results: z.array(
     z.object({
-      number: z.number(),
+      number: z.coerce.number(),
       reason: z.string(),
       answer: z.enum(["yes", "partly", "no"]),
     }),
   ),
 });
 
-// Some models return the answer as a list of parts instead of one string.
-function textOf(content) {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((part) => (typeof part === "string" ? part : (part.text ?? "")))
-      .join("");
+// Split the report into sentences so EVERY factual sentence gets audited.
+// Headings and structural labels are skipped here.
+export function splitSentences(report) {
+  const sentences = [];
+  const lines = String(report ?? "").split(/\r?\n/);
+
+  for (const raw of lines) {
+    let line = raw.trim();
+    if (!line) continue;
+    if (/^#{1,6}\s/.test(line)) continue; // Markdown heading
+    if (/^[-*_]{3,}$/.test(line)) continue; // horizontal rule
+    if (/^\*\*[^*]+\*\*:?$/.test(line)) continue; // bold-only label
+    line = line.replace(/^[-*•]\s+/, ""); // bullet marker
+
+    const parts = line.split(/(?<=[.!?])\s+(?=[A-Z0-9"“(\[*_])/);
+    for (const part of parts) {
+      const sentence = part.trim();
+      if (!sentence) continue;
+      if (!/[A-Za-z]{3,}/.test(sentence)) continue;
+      sentences.push(sentence);
+    }
   }
-  return String(content);
+  return sentences;
 }
 
-// Models sometimes add thinking text or ```json around the answer.
-// Cut out just the { ... } part, then check it with zod.
-function parseJson(text, schema) {
-  const clean = text.replace(/<think>[\s\S]*?<\/think>/g, "");
-  const start = clean.indexOf("{");
-  const end = clean.lastIndexOf("}");
-  if (start === -1 || end === -1)
-    throw new Error("no JSON found in the answer");
+// URLs the sentence itself links to, e.g. [Harvard](https://example.com).
+// Allows simple balanced parentheses inside URLs (e.g. Wikipedia titles).
+const LINK_URL = String.raw`(https?:\/\/(?:[^()\s]|\([^()\s]*\))*)`;
 
-  // A stray line break inside a quote breaks JSON, so turn control characters into spaces.
-  const json = clean.slice(start, end + 1).replace(/[\u0000-\u001F]+/g, " ");
-  return schema.parse(JSON.parse(json));
+export function citationUrls(sentence) {
+  const urls = [];
+  const re = new RegExp(String.raw`\]\(${LINK_URL}\)`, "g");
+  let match;
+  while ((match = re.exec(sentence))) {
+    urls.push(match[1].replace(/[.,;:]+$/, ""));
+  }
+  return urls;
 }
 
-// Make text easy to compare: lowercase, plain quotes and dashes, single spaces.
-function normalize(text) {
-  return text
-    .toLowerCase()
-    .replace(/[’‘]/g, "'")
-    .replace(/["“”]/g, "")
-    .replace(/[‐‑–—]/g, "-")
+// The claim without Markdown link targets (so URLs don't affect number checks).
+export function plainClaim(sentence) {
+  const link = new RegExp(String.raw`\[([^\]]+)\]\(${LINK_URL}\)`, "g");
+  return sentence
+    .replace(link, "$1")
     .replace(/\s+/g, " ")
     .trim();
 }
 
-// CHECK 1 (plain code, not an LLM):
-// Returns "" if the quote is really inside the source text.
-// Otherwise returns the reason or the first piece that was NOT found.
-function missingPiece(quote, sourceText) {
-  // A question is a title, not evidence.
-  if (quote.trim().endsWith("?"))
-    return "the quote is a question, not evidence";
+// Ask the auditor for a verdict on every numbered sentence.
+async function runAudit(prompt, sentenceCount) {
+  const backups = Array.isArray(verifierBackup)
+    ? verifierBackup
+    : [verifierBackup];
+  const models = [verifierModel, ...backups].filter(Boolean);
 
-  const source = normalize(sourceText);
-
-  // The model sometimes joins passages with "[...]" or "...".
-  // Check each piece on its own.
-  const pieces = quote
-    .split(/\[\.\.\.\]|\.\.\.|…/)
-    .map(normalize)
-    .filter((piece) => piece.length > 0);
-
-  if (pieces.length === 0) return "the quote is empty";
-
-  for (const piece of pieces) {
-    if (piece.length < 15) return `piece too short: "${piece}"`;
-    if (!source.includes(piece))
-      return `not found in source: "${piece.slice(0, 70)}"`;
+  for (const model of models) {
+    try {
+      const response = await callOne(model, prompt);
+      const audit = parseJson(textOf(response.content), AuditSchema);
+      const useful = audit.claims.some(
+        (c) => c.number >= 1 && c.number <= sentenceCount,
+      );
+      if (!useful) throw new Error("auditor returned no usable verdicts");
+      return audit;
+    } catch (error) {
+      console.log(
+        `   ⚠️  Audit attempt failed: ${String(error.message).slice(0, 80)}`,
+      );
+    }
   }
-
-  return "";
-}
-
-// "65 percent" and "65 %" both become "65%", so they can be compared.
-function squashNumbers(text) {
-  return normalize(text)
-    .replace(/\s*percent/g, "%")
-    .replace(/\s+%/g, "%");
-}
-
-// CHECK 2 (plain code):
-// Every percentage or decimal number in the claim must also appear in the quote.
-// Returns "" if all are there, otherwise the reason.
-function numberNotInQuote(claim, quote) {
-  const numbers = squashNumbers(claim).match(/\d[\d,]*\.?\d*%|\d+\.\d+/g) || [];
-  const quoteText = squashNumbers(quote);
-
-  const missing = numbers.find((n) => !quoteText.includes(n));
-  return missing ? `number not in the quote: "${missing}"` : "";
+  return null;
 }
 
 // CHECK 3 (a second model, on purpose a different one from the auditor):
@@ -135,14 +135,27 @@ ITEMS:
 ${items}
 `;
 
+  const parseJudge = (res) => {
+    const judged = parseJson(textOf(res.content), JudgeSchema);
+    if (judged.results.length === 0) throw new Error("judge returned no results");
+    return judged;
+  };
+
   try {
-    const response = await callOne(geminiLite, prompt);
-    const judged = parseJson(textOf(response.content), JudgeSchema);
+    const response = await callLLM(judgeModel, judgeBackup, prompt, (res) => {
+      try {
+        parseJudge(res);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    const judged = parseJudge(response);
     return claims.map(
       (_, i) =>
         judged.results.find((r) => r.number === i + 1) ?? {
-          answer: "yes",
-          reason: "",
+          answer: "no",
+          reason: "the meaning check gave no answer",
         },
     );
   } catch (error) {
@@ -154,54 +167,68 @@ ${items}
 }
 
 export async function verifyNode(state) {
-  console.log("🔗 Auditing the key claims against the sources...");
+  console.log("🔗 Auditing every claim against the sources...");
 
-  const sourcesText = state.results
+  const sentenceList = splitSentences(state.summary);
+  if (sentenceList.length === 0) {
+    throw new Error(
+      "The report is empty or has no sentences to audit, so nothing was saved.",
+    );
+  }
+
+  // Give the auditor the evidence notes (short) instead of every full page.
+  // Each note already has a quote verified against the page text by code.
+  // This keeps the request small enough for Groq's 8K tokens/min Qwen limit.
+  const notesText = (state.notes ?? [])
     .map(
-      (r, i) =>
-        `${i + 1}. ${r.title}\nText: ${r.text.slice(0, 800)}\nURL: ${r.url}`,
+      (n, i) => `${i + 1}. FACT: ${n.fact}
+   QUOTE: "${n.quote}"
+   SOURCE: ${n.title} — ${n.url}`,
     )
     .join("\n\n");
+
+  const numbered = sentenceList
+    .map((sentence, i) => `${i + 1}. ${sentence}`)
+    .join("\n");
 
   const prompt = `
 You are a strict fact checker.
 
-Take the 5 to 10 most important factual claims from the REPORT.
-Each claim must be ONE short fact (under 25 words), written in the REPORT's own words.
-For each claim, find it in the SOURCES and decide:
-- verdict: "supported", "contradicted", or "unsupported"
-- source_url: the URL of the source you used
-- quote: ONE passage copied EXACTLY from that source. No changes, no "...", no "[...]".
-  The quote must directly say the claim.
+The REPORT below was split into ${sentenceList.length} numbered sentences.
+Check EVERY numbered sentence against the EVIDENCE NOTES below.
+Each note has a FACT, an exact QUOTE from its source, and the source URL.
 
-If a source says the OPPOSITE of the claim, use verdict "contradicted".
-If no source says it, use verdict "unsupported" and empty strings.
-Never invent quotes or URLs.
+For each number, return:
+- "number": the sentence number
+- "verdict":
+  - "supported": a note's fact and quote directly support the sentence
+  - "contradicted": a note says the opposite of the sentence
+  - "unsupported": no note supports the sentence
+  - "not_a_claim": the sentence is only a heading, label, question, transition,
+    or a statement about missing evidence/limitations with no factual claim about the topic
+- "source_url": URL of the note's source you used ("" for unsupported/not_a_claim)
+- "quote": copy the exact QUOTE text from that note ("" for unsupported/not_a_claim)
+- "reason": short reason under 20 words ("" if supported)
+
+Never invent quotes or URLs. Use ONLY the EVIDENCE NOTES, not your own knowledge.
+If a supported sentence adds details that are not in the chosen note's fact or quote,
+use verdict "unsupported".
+The sentence may contain Markdown links; its link should match the source_url you use.
 
 Reply with ONLY valid JSON, nothing else, in exactly this shape:
-{"claims":[{"claim":"...","verdict":"supported","source_url":"...","quote":"..."}]}
-Escape any double quotes inside a quote with a backslash.
+{"claims":[{"number":1,"verdict":"supported","source_url":"...","quote":"...","reason":""}]}
+Return one object for EVERY number from 1 to ${sentenceList.length}.
+Escape any double quotes inside strings with a backslash.
 
-REPORT:
-${state.summary}
+SENTENCES:
+${numbered}
 
-SOURCES:
-${sourcesText}
+EVIDENCE NOTES:
+${notesText}
 `;
 
-  // Try the main model, then the backup. Each must give valid JSON.
-  let audit = null;
-  for (const model of [verifierModel, verifierBackup]) {
-    try {
-      const response = await callOne(model, prompt);
-      audit = parseJson(textOf(response.content), AuditSchema);
-      break;
-    } catch (error) {
-      console.log(
-        `   ⚠️  Audit attempt failed: ${String(error.message).slice(0, 80)}`,
-      );
-    }
-  }
+  // Try the main auditor, then the backup. Each must give valid JSON.
+  const audit = await runAudit(prompt, sentenceList.length);
 
   if (!audit) {
     return {
@@ -212,26 +239,96 @@ ${sourcesText}
     };
   }
 
-  // Checks 1 and 2 (code): a fake or weak quote becomes "unsupported".
-  let claims = audit.claims.map((c) => {
-    if (c.verdict === "unsupported") return { ...c, note: "" };
+  // Checks 1 and 2 (code): citation link, quote exists in source, numbers match.
+  let claims = [];
+  sentenceList.forEach((sentence, index) => {
+    const number = index + 1;
+    const claim = plainClaim(sentence);
+    const item = audit.claims.find((c) => c.number === number);
 
-    const source = state.results.find((r) => r.url === c.source_url);
-    if (!source) {
-      return {
-        ...c,
+    if (!item) {
+      claims.push({
+        claim,
         verdict: "unsupported",
+        source_url: "",
+        quote: "",
+        note: "the auditor did not check this sentence",
+      });
+      return;
+    }
+
+    if (item.verdict === "not_a_claim") return; // heading/transition/limitation
+
+    const reason = (item.reason || "").trim();
+
+    if (item.verdict === "unsupported") {
+      claims.push({
+        claim,
+        verdict: "unsupported",
+        source_url: "",
+        quote: "",
+        note: reason || "no source supports this sentence",
+      });
+      return;
+    }
+
+    const links = citationUrls(sentence);
+    if (links.length === 0) {
+      claims.push({
+        claim,
+        verdict: "unsupported",
+        source_url: item.source_url || "",
+        quote: item.quote || "",
+        note: "the sentence has no source link",
+      });
+      return;
+    }
+
+    if (!links.includes(item.source_url)) {
+      claims.push({
+        claim,
+        verdict: "unsupported",
+        source_url: item.source_url || "",
+        quote: item.quote || "",
+        note: "the sentence links to a different source than the quote",
+      });
+      return;
+    }
+
+    const source = state.results.find((r) => r.url === item.source_url);
+    if (!source) {
+      claims.push({
+        claim,
+        verdict: "unsupported",
+        source_url: item.source_url || "",
+        quote: item.quote || "",
         note: "source URL is not one of our sources",
-      };
+      });
+      return;
     }
 
     const problem =
-      missingPiece(c.quote, source.text) || numberNotInQuote(c.claim, c.quote);
+      missingPiece(item.quote, source.fullText || source.text || "") ||
+      numberNotInQuote(claim, item.quote);
+
     if (problem) {
-      return { ...c, verdict: "unsupported", note: problem };
+      claims.push({
+        claim,
+        verdict: "unsupported",
+        source_url: item.source_url || "",
+        quote: item.quote || "",
+        note: problem,
+      });
+      return;
     }
 
-    return { ...c, note: "" };
+    claims.push({
+      claim,
+      verdict: item.verdict,
+      source_url: item.source_url,
+      quote: item.quote,
+      note: item.verdict === "contradicted" ? reason : "",
+    });
   });
 
   // Check 3 (second model): only claims that passed so far are checked for meaning.
@@ -261,6 +358,13 @@ ${sourcesText}
       });
     }
   }
+
+  const supported = claims.filter((c) => c.verdict === "supported").length;
+  const contradicted = claims.filter((c) => c.verdict === "contradicted").length;
+  const unsupported = claims.filter((c) => c.verdict === "unsupported").length;
+  console.log(
+    `   Audited ${claims.length} claim(s): ${supported} supported, ${contradicted} contradicted, ${unsupported} unsupported`,
+  );
 
   return {
     claims,
