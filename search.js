@@ -4,33 +4,71 @@
 const USE_FULL_PAGE = false;
 const MAX_CHARS = 1500;
 
-// Sources we never use: videos, student uploads, blogs, social posts.
-const BLOCKED = [
+import { KEEP_PER_QUERY, SEARCH_RESULTS_PER_QUERY } from "./config.js";
+
+// Minimal default blocklist: only sites that make no sense for text research.
+// Everything else can be blocked by the human at the review step.
+export const DEFAULT_BLOCKED = [
   "youtube.com",
   "youtu.be",
   "studocu.com",
   "docsity.com",
-  "medium.com",
-  "quora.com",
-  "reddit.com",
-  "facebook.com",
-  "tiktok.com",
-  "instagram.com",
 ];
 
-function isBlocked(url) {
-  return BLOCKED.some((domain) => url.includes(domain));
+function hostnameOf(url) {
+  try {
+    return new URL(url).hostname
+      .toLowerCase()
+      .replace(/\.$/, "")
+      .replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+// Turn "https://www.Example.com/page" or "example.com" into "example.com".
+export function normalizeDomain(input) {
+  let value = String(input ?? "").trim().toLowerCase();
+  if (!value) return "";
+
+  value = value.replace(/^\*\./, ""); // allow "*.example.com"
+  if (!/^[a-z][a-z0-9+.-]*:\/\//.test(value)) value = `https://${value}`;
+
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+    const host = hostnameOf(url.href);
+    if (!host || !host.includes(".") || !/^[a-z0-9.-]+$/.test(host)) return "";
+    if (host.startsWith(".") || host.endsWith(".") || host.includes("..")) return "";
+    return host;
+  } catch {
+    return "";
+  }
+}
+
+// True if the URL is on a default blocked domain or one the user blocked.
+export function isBlockedUrl(url, extraDomains = []) {
+  const host = hostnameOf(url);
+  if (!host) return false;
+
+  const domains = [...DEFAULT_BLOCKED, ...extraDomains]
+    .map(normalizeDomain)
+    .filter(Boolean);
+
+  return domains.some(
+    (domain) => host === domain || host.endsWith(`.${domain}`),
+  );
 }
 
 // Search Tavily for one query.
-export async function searchWeb(query, perspective) {
+export async function searchWeb(query, perspective, blockedDomains = []) {
   const response = await fetch("https://api.tavily.com/search", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       api_key: process.env.TAVILY_API_KEY,
       query,
-      max_results: 5, // ask for extra, because some will be blocked
+      max_results: SEARCH_RESULTS_PER_QUERY, // ask for extra, because some will be blocked
       include_raw_content: USE_FULL_PAGE,
     }),
   });
@@ -41,11 +79,11 @@ export async function searchWeb(query, perspective) {
 
   const data = await response.json();
 
-  // Drop blocked sites, keep the first 3.
-  // "text" is the text every later node reads and the quote checker uses.
+  // Drop blocked sites, keep the first KEEP_PER_QUERY.
+  // "text" is the search snippet; read.js replaces it with full page text later.
   return (data.results ?? [])
-    .filter((r) => !isBlocked(r.url))
-    .slice(0, 3)
+    .filter((r) => !isBlockedUrl(r.url, blockedDomains))
+    .slice(0, KEEP_PER_QUERY)
     .map((r) => ({
       title: r.title,
       url: r.url,
@@ -59,45 +97,82 @@ export async function searchWeb(query, perspective) {
 
 // LangGraph search node.
 export async function searchNode(state) {
-  console.log(`\n🔎 Searching (round ${state.attempts + 1})`);
+  const extraQueries = (state.extraQueries ?? [])
+    .map((q) => String(q).trim())
+    .filter(Boolean);
+  const isExtra = extraQueries.length > 0;
 
-  // Round 1: the 3 planned queries.
-  // Retry rounds: one query from the critic, aimed at the missing evidence.
-  const searches =
-    state.attempts === 0
-      ? state.queries
-      : [{ perspective: "Missing evidence", query: state.betterQuery }];
+  // Extra queries added during human review run without using a critic round.
+  // Round 1 uses the planned queries; retry rounds use the critic's queries.
+  let searches;
+  if (isExtra) {
+    searches = extraQueries.map((query) => ({
+      perspective: "Your extra search",
+      query,
+    }));
+  } else if (state.attempts === 0) {
+    searches = state.queries ?? [];
+  } else {
+    searches = (state.betterQueries ?? []).map((query) => ({
+      perspective: "Missing evidence",
+      query,
+    }));
+  }
+
+  const round = isExtra ? Math.max(1, state.attempts) : state.attempts + 1;
+  console.log(`\n🔎 Searching (round ${round}${isExtra ? ", extra queries" : ""})`);
 
   // allSettled: if one search fails, the others still work.
   const settled = await Promise.allSettled(
-    searches.map((s) => searchWeb(s.query, s.perspective)),
+    searches.map((s) =>
+      searchWeb(s.query, s.perspective, state.userBlocked ?? []),
+    ),
   );
 
   const newResults = [];
+  let failed = 0;
   settled.forEach((item, i) => {
     if (item.status === "fulfilled") {
       newResults.push(...item.value);
     } else {
+      failed++;
       console.log(
         `   ⚠️  "${searches[i].query}" failed: ${item.reason.message}`,
       );
     }
   });
 
-  // First round and nothing found at all: stop with a clear error.
-  if (newResults.length === 0 && state.results.length === 0) {
+  // No sources yet and every request failed: stop with a clear error.
+  if (
+    newResults.length === 0 &&
+    state.results.length === 0 &&
+    searches.length > 0 &&
+    failed === settled.length
+  ) {
     throw new Error(
       "All searches failed. Check TAVILY_API_KEY and your internet.",
     );
   }
 
   // Keep old results, remove duplicate URLs.
-  const all = [...state.results, ...newResults];
-  const unique = [...new Map(all.map((r) => [r.url, r])).values()];
+  // Old results come first so we keep their fullText/notesDone fields.
+  const oldUrls = new Set(state.results.map((r) => r.url));
+  const uniqueByUrl = new Map();
+  for (const result of [...state.results, ...newResults]) {
+    if (!uniqueByUrl.has(result.url)) uniqueByUrl.set(result.url, result);
+  }
+  const unique = [...uniqueByUrl.values()];
+  const added = unique.filter((r) => !oldUrls.has(r.url)).length;
 
   console.log(`   Found ${unique.length} unique sources`);
 
-  return { results: unique, attempts: state.attempts + 1 };
+  return {
+    results: unique,
+    attempts: isExtra ? state.attempts : state.attempts + 1,
+    extraQueries: [],
+    lastQueries: searches.map((s) => s.query),
+    reviewNotice: isExtra
+      ? `Added ${added} new source(s) from ${searches.length} extra query(ies).`
+      : `Round ${round}: added ${added} new source(s) (${unique.length} total).`,
+  };
 }
-
-//blocklist because some sources in test runs weren’t real evidence: a YouTube Short, a student thesis on Docsity, and Studocu and Medium posts. The audit counted them as sources, so they made the report look more solid than it was.
