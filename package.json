@@ -1,9 +1,31 @@
 {
-  "name": "research-agent",
+  "name": "eviquill",
   "version": "2.1.0",
   "description": "A CLI research agent built with LangGraph.js that audits every claim against its sources",
   "type": "module",
   "main": "index.js",
+  "bin": {
+    "eviquill": "index.js"
+  },
+  "author": "Aniket Bhadra <aniketbhadra2@gmail.com> (https://github.com/aniket-bhadra)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aniket-bhadra/eviquill.git"
+  },
+  "homepage": "https://github.com/aniket-bhadra/eviquill#readme",
+  "bugs": {
+    "url": "https://github.com/aniket-bhadra/eviquill/issues"
+  },
+  "keywords": [
+    "cli",
+    "research",
+    "ai-agent",
+    "langgraph",
+    "llm",
+    "fact-checking",
+    "citations"
+  ],
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
