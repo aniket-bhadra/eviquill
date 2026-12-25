@@ -8,7 +8,8 @@ import {
 } from "./model.js";
 import { formatAudit } from "./report.js";
 import { parseJson, textOf } from "./jsonHelpers.js";
-import { missingPiece, numberNotInQuote } from "./checks.js";
+import { missingPiece, normalize, numberNotInQuote } from "./checks.js";
+import { section, line as uiLine, success, warn, withSpinner } from "./ui.js";
 
 // The audit must look like this. The report is split into numbered sentences
 // by code first, so the model has to give a verdict for every number.
@@ -83,6 +84,76 @@ export function plainClaim(sentence) {
     .trim();
 }
 
+// Attribution wording the writer puts around a citation link, like
+// "according to [The CODEW](url)" or "as noted by [Start-Smart](url)".
+const ATTRIBUTION = String.raw`(?:according\s+to|as\s+(?:stated|reported|noted|highlighted|outlined|described|explained|mentioned|written|found)\s+by|(?:stated|reported|noted|highlighted|outlined|described|explained|mentioned|written|found)\s+by|per)`;
+const LINK = String.raw`\[[^\]]+\]\([^)]*\)`;
+const SAY_VERB =
+  "(?:states|notes|reports|says|explains|highlights|outlines|describes|mentions|writes|finds|found|shows)";
+
+// The claim without source attribution, for the meaning check.
+// "X is true according to [The CODEW](url)." -> "X is true"
+// The link is still checked separately by code, so removing the attribution
+// does not make the audit weaker; it stops the judge rejecting every sentence
+// just because the source name is not inside the quote.
+export function claimForJudge(sentence) {
+  let text = String(sentence ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return "";
+
+  const trailing = new RegExp(
+    String.raw`[\s,;:-]*${ATTRIBUTION}\s+${LINK}\s*[.!?]?\s*$`,
+    "i",
+  );
+  text = text.replace(trailing, "");
+
+  const leading = new RegExp(
+    String.raw`^${ATTRIBUTION}\s+${LINK}\s*[,;:-]?\s*`,
+    "i",
+  );
+  text = text.replace(leading, "");
+
+  const sourceSays = new RegExp(
+    String.raw`^(?:as\s+)?${LINK}\s+${SAY_VERB}\s*,?\s*(?:that\s+)?`,
+    "i",
+  );
+  text = text.replace(sourceSays, "");
+
+  const asSourceSays = new RegExp(
+    String.raw`^as\s+${LINK}\s+${SAY_VERB}\s*,?\s*`,
+    "i",
+  );
+  text = text.replace(asSourceSays, "");
+
+  // Any remaining inline link keeps its visible words (they may be the subject).
+  text = text.replace(new RegExp(String.raw`\[([^\]]+)\]\([^)]*\)`, "g"), "$1");
+  text = text
+    .replace(/\s+/g, " ")
+    .replace(/[\s,;:-]+$/, "")
+    .trim();
+  return text || plainClaim(sentence);
+}
+
+// A small window of the real source text around a quote. Helps the meaning
+// check see what pronouns like "they" or "it" refer to in the original page.
+export function contextForQuote(quote, sourceText) {
+  const pieces = String(quote ?? "")
+    .split(/\[\.\.\.\]|\.\.\.|…/)
+    .map(normalize)
+    .filter(Boolean);
+  if (pieces.length === 0) return "";
+
+  const source = normalize(sourceText);
+  const at = source.indexOf(pieces[0]);
+  if (at < 0) return "";
+
+  const start = Math.max(0, at - 180);
+  const end = Math.min(source.length, at + pieces[0].length + 80);
+  const snippet = source.slice(start, end).trim();
+  return `${start > 0 ? "... " : ""}${snippet}${end < source.length ? " ..." : ""}`;
+}
+
 // Ask the auditor for a verdict on every numbered sentence.
 async function runAudit(prompt, sentenceCount) {
   const backups = Array.isArray(verifierBackup)
@@ -100,9 +171,7 @@ async function runAudit(prompt, sentenceCount) {
       if (!useful) throw new Error("auditor returned no usable verdicts");
       return audit;
     } catch (error) {
-      console.log(
-        `   ⚠️  Audit attempt failed: ${String(error.message).slice(0, 80)}`,
-      );
+      warn(`Audit attempt failed: ${String(error.message).slice(0, 80)}`);
     }
   }
   return null;
@@ -112,20 +181,36 @@ async function runAudit(prompt, sentenceCount) {
 // does the quote really say the claim?
 // Returns a list like [{ answer: "yes", reason: "..." }] in the same order as the claims,
 // or null if the check failed.
-async function judgeClaims(claims) {
+async function judgeClaims(claims, results = []) {
   const items = claims
-    .map((c, i) => `${i + 1}. CLAIM: ${c.claim}\n   QUOTE: ${c.quote}`)
+    .map((c, i) => {
+      const source = results.find((r) => r.url === c.source_url);
+      const context = source
+        ? contextForQuote(c.quote, source.fullText || source.text || "")
+        : "";
+      return (
+        `${i + 1}. CLAIM: ${c.judge_claim || c.claim}\n   QUOTE: ${c.quote}` +
+        (context ? `\n   SOURCE CONTEXT: ${context}` : "")
+      );
+    })
     .join("\n\n");
 
   const prompt = `
 You check claims against quotes.
 
+The CLAIM may mention where it came from (for example "according to X",
+"as stated by X", "noted by X") - that is citation metadata, not part of the
+factual claim. Ignore it and judge only the factual statement.
+A pronoun in the QUOTE (like "it" or "they") can refer to the subject in the
+CLAIM when the SOURCE CONTEXT shows that is what the quote is about.
+
 For each numbered item, decide whether the QUOTE supports the CLAIM:
-- "yes": the quote says the same thing as the claim. Different wording is fine.
-- "partly": the claim has a specific number, name, time period or condition that the quote does not contain.
+- "yes": the quote says the same thing as the claim. Different wording, synonyms, or pronouns are fine.
+- "partly": the claim has a specific number, name, time period or condition that the quote (and its SOURCE CONTEXT) does not show.
 - "no": the quote is about something else, or says the opposite.
 
-Judge ONLY from the quote. Do not use your own knowledge.
+Judge ONLY from the QUOTE. Use SOURCE CONTEXT only to understand what a pronoun
+in the quote refers to, not as extra evidence. Do not use your own knowledge.
 For each item, first write a short reason (under 20 words), then the answer.
 
 Reply with ONLY valid JSON, nothing else, in exactly this shape:
@@ -159,15 +244,13 @@ ${items}
         },
     );
   } catch (error) {
-    console.log(
-      `   ⚠️  Meaning check skipped: ${String(error.message).slice(0, 80)}`,
-    );
+    warn(`Meaning check skipped: ${String(error.message).slice(0, 80)}`);
     return null;
   }
 }
 
 export async function verifyNode(state) {
-  console.log("🔗 Auditing every claim against the sources...");
+  section("AUDITING EVERY CLAIM");
 
   const sentenceList = splitSentences(state.summary);
   if (sentenceList.length === 0) {
@@ -175,6 +258,10 @@ export async function verifyNode(state) {
       "The report is empty or has no sentences to audit, so nothing was saved.",
     );
   }
+
+  uiLine(
+    `Auditing ${sentenceList.length} report sentence(s) against ${(state.notes ?? []).length} evidence note(s)...`,
+  );
 
   // Give the auditor the evidence notes (short) instead of every full page.
   // Each note already has a quote verified against the page text by code.
@@ -212,7 +299,9 @@ For each number, return:
 
 Never invent quotes or URLs. Use ONLY the EVIDENCE NOTES, not your own knowledge.
 If a supported sentence adds details that are not in the chosen note's fact or quote,
-use verdict "unsupported".
+use verdict "unsupported". Ignore source names and attribution words like
+"according to X" or "as stated by X" when checking for added details - they are
+citation labels, not facts.
 The sentence may contain Markdown links; its link should match the source_url you use.
 
 Reply with ONLY valid JSON, nothing else, in exactly this shape:
@@ -228,14 +317,17 @@ ${notesText}
 `;
 
   // Try the main auditor, then the backup. Each must give valid JSON.
-  const audit = await runAudit(prompt, sentenceList.length);
+  const audit = await withSpinner(
+    "Auditing every sentence against the evidence notes...",
+    () => runAudit(prompt, sentenceList.length),
+  );
 
   if (!audit) {
     return {
       claims: [],
       finalAnswer:
         state.summary +
-        "\n\n⚠️ NOT VERIFIED: the claim audit failed, so treat this report with care.",
+        "\n\nNOT VERIFIED: the claim audit failed, so treat this report with care.",
     };
   }
 
@@ -324,6 +416,7 @@ ${notesText}
 
     claims.push({
       claim,
+      judge_claim: claimForJudge(sentence),
       verdict: item.verdict,
       source_url: item.source_url,
       quote: item.quote,
@@ -335,8 +428,10 @@ ${notesText}
   const toJudge = claims.filter((c) => c.verdict === "supported");
 
   if (toJudge.length > 0) {
-    console.log("🧠 Checking that each quote really says its claim...");
-    const answers = await judgeClaims(toJudge);
+    const answers = await withSpinner(
+      "Checking each quote against its claim with a second model...",
+      () => judgeClaims(toJudge, state.results),
+    );
 
     if (answers) {
       let n = 0;
@@ -359,11 +454,13 @@ ${notesText}
     }
   }
 
+  claims = claims.map(({ judge_claim, ...claim }) => claim);
+
   const supported = claims.filter((c) => c.verdict === "supported").length;
   const contradicted = claims.filter((c) => c.verdict === "contradicted").length;
   const unsupported = claims.filter((c) => c.verdict === "unsupported").length;
-  console.log(
-    `   Audited ${claims.length} claim(s): ${supported} supported, ${contradicted} contradicted, ${unsupported} unsupported`,
+  success(
+    `Audit complete - ${supported}/${claims.length} supported, ${contradicted} contradicted, ${unsupported} unsupported`,
   );
 
   return {
