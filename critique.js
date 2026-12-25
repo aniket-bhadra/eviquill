@@ -2,6 +2,7 @@ import { z } from "zod";
 import { callLLM } from "./llmCall.js";
 import { critiqueModel, critiqueBackup } from "./model.js";
 import { MAX_RETRY_QUERIES } from "./config.js";
+import { section, line, bullet, success, warn, withSpinner, color as pc } from "./ui.js";
 
 // The critic must answer in this shape: a checklist of sub-questions + next queries.
 const CritiqueSchema = z.object({
@@ -35,7 +36,7 @@ const backupCritic = critiqueBackup.withStructuredOutput(CritiqueSchema, {
 });
 
 export async function critiqueNode(state) {
-  console.log("🔍 Checking if the research is enough...");
+  section("CHECKING RESEARCH COVERAGE");
 
   if (!String(state.summary ?? "").trim()) {
     throw new Error("The report is empty, so there is nothing to critique.");
@@ -85,7 +86,10 @@ ${notesText}
     Array.isArray(out.better_queries) &&
     (expectedChecks === 0 || out.sub_questions.length > 0);
 
-  const output = await callLLM(mainCritic, backupCritic, prompt, isGood);
+  const output = await withSpinner(
+    "Checking the report against the sub-questions...",
+    () => callLLM(mainCritic, backupCritic, prompt, isGood),
+  );
 
   const checked = output.sub_questions ?? [];
   const unanswered = checked.filter((s) => !s.answered);
@@ -106,15 +110,26 @@ ${notesText}
   }
 
   if (goodEnough) {
-    console.log("   ✅ Research is enough.");
+    success("Research is enough - moving to the claim audit.");
   } else {
-    unanswered.forEach((s) =>
-      console.log(`   ❓ Missing: ${s.question}${s.missing ? ` (${s.missing})` : ""}`),
-    );
+    warn("Not enough evidence yet.");
+
+    if (unanswered.length > 0) {
+      console.log("");
+      line(pc.bold("Missing evidence:"));
+      unanswered.forEach((s) => {
+        bullet(s.question);
+        if (s.missing) line(`    ${pc.dim("->")} ${s.missing}`);
+      });
+    }
+
     if (betterQueries.length > 0) {
-      betterQueries.forEach((q) => console.log(`   🔄 Next search: "${q}"`));
+      console.log("");
+      line(pc.bold("Next search queries:"));
+      betterQueries.forEach((q) => bullet(`"${q}"`));
     } else {
-      console.log("   ⚠️  No further search query suggested.");
+      console.log("");
+      warn("No further search query was suggested.");
     }
   }
 

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { callLLM } from "./llmCall.js";
 import { translatorModel, translatorBackup } from "./model.js";
 import { MAX_QUERIES, MAX_SUB_QUESTIONS } from "./config.js";
+import { section, line, bullet, warn, withSpinner, color as pc } from "./ui.js";
 
 // The LLM must answer in this shape: sub-questions + English search queries.
 const PlanSchema = z.object({
@@ -60,7 +61,8 @@ function cleanPlan(plan, question) {
 
 // Turns the user's question into sub-questions and search queries.
 export async function translateNode(state) {
-  console.log("🌐 Planning the research...");
+  section("PLANNING THE RESEARCH");
+  line(`${pc.dim("Question:")} ${state.question}`);
 
   const prompt = `
 The user asked a research question.
@@ -80,21 +82,33 @@ ${state.question}
 `;
 
   try {
-    const plan = await callLLM(mainPlanner, backupPlanner, prompt, hasQueries);
+    const plan = await withSpinner(
+      "Planning sub-questions and search queries...",
+      () => callLLM(mainPlanner, backupPlanner, prompt, hasQueries),
+    );
     const cleaned = cleanPlan(plan, state.question);
 
-    cleaned.subQuestions.forEach((q, i) =>
-      console.log(`   ${i + 1}. ${q}`),
-    );
+    console.log("");
+    line(pc.bold("Sub-questions"));
+    cleaned.subQuestions.forEach((q, i) => bullet(`${i + 1}. ${q}`));
+    console.log("");
+    line(pc.bold("Search queries"));
     cleaned.queries.forEach((q) =>
-      console.log(`   • ${q.perspective}: "${q.query}"`),
+      bullet(`${pc.cyan(q.perspective)} - "${q.query}"`),
     );
     return { subQuestions: cleaned.subQuestions, queries: cleaned.queries };
   } catch (error) {
     // Both models failed: search with the question as-is.
-    console.log(
-      `   ⚠️  Planning failed (${String(error.message).slice(0, 80)}). Using the question as-is.`,
+    console.log("");
+    warn(
+      `Planning failed (${String(error.message).slice(0, 80)}). Using the question as-is.`,
     );
+    console.log("");
+    line(pc.bold("Sub-questions"));
+    bullet(`1. ${state.question}`);
+    console.log("");
+    line(pc.bold("Search queries"));
+    bullet(`General evidence - "${state.question}"`);
     return {
       subQuestions: [state.question],
       queries: [{ perspective: "General evidence", query: state.question }],

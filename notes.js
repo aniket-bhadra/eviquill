@@ -12,6 +12,7 @@ import { missingPiece } from "./checks.js";
 import { parseJson, textOf } from "./jsonHelpers.js";
 import { callLLM } from "./llmCall.js";
 import { notesModel, notesBackup } from "./model.js";
+import { section, line, success, warn, withSpinner } from "./ui.js";
 
 const NotesSchema = z.object({
   notes: z.array(
@@ -96,8 +97,8 @@ ${sourceText}
       perspective: source.perspective,
     }));
   } catch (error) {
-    console.log(
-      `   ⚠️  No usable notes from ${source.url.slice(0, 60)} (${String(error.message).slice(0, 60)})`,
+    warn(
+      `No usable notes from ${source.url.slice(0, 60)} (${String(error.message).slice(0, 60)})`,
     );
     return [];
   }
@@ -108,22 +109,32 @@ export async function notesNode(state) {
   const fresh = state.results.filter((r) => !r.notesDone);
   if (fresh.length === 0) return {};
 
-  console.log(`🧾 Taking evidence notes from ${fresh.length} source(s)...`);
+  section("EXTRACTING EVIDENCE NOTES");
+  line(
+    `Processing ${fresh.length} source(s), ${NOTES_BATCH_SIZE} at a time...`,
+  );
 
   const added = [];
+  const totalBatches = Math.ceil(fresh.length / NOTES_BATCH_SIZE);
   for (let i = 0; i < fresh.length; i += NOTES_BATCH_SIZE) {
     const batch = fresh.slice(i, i + NOTES_BATCH_SIZE);
-    const batchResults = await Promise.all(
-      batch.map((source) => makeNotes(state, source)),
+    const batchNumber = i / NOTES_BATCH_SIZE + 1;
+    const batchResults = await withSpinner(
+      `Extracting notes (batch ${batchNumber}/${totalBatches})...`,
+      () => Promise.all(batch.map((source) => makeNotes(state, source))),
     );
     batchResults.forEach((list) => added.push(...list));
   }
 
   const processedUrls = new Set(fresh.map((r) => r.url));
   const sourcesWithNotes = new Set(added.map((n) => n.url)).size;
-  console.log(
-    `   Collected ${added.length} notes from ${sourcesWithNotes}/${fresh.length} source(s)`,
-  );
+  if (added.length === 0) {
+    warn(`No usable notes were collected from ${fresh.length} source(s).`);
+  } else {
+    success(
+      `Collected ${added.length} note(s) from ${sourcesWithNotes}/${fresh.length} source(s)`,
+    );
+  }
 
   return {
     notes: [...state.notes, ...added],

@@ -9,6 +9,7 @@ import {
   PAGE_FETCH_TIMEOUT_MS,
   READ_BATCH_SIZE,
 } from "./config.js";
+import { section, line, success, withSpinner } from "./ui.js";
 
 // Turn raw HTML into clean article text. Returns "" if nothing usable is found.
 function extractText(html) {
@@ -63,32 +64,41 @@ export async function readNode(state) {
   );
   if (need.length === 0) return {};
 
-  console.log(`📖 Reading ${need.length} page(s) in full...`);
+  section("READING FULL PAGES");
+  line(`Fetching ${need.length} page(s) in full...`);
 
   const fullTexts = new Map();
   let pagesRead = 0;
 
-  for (let i = 0; i < need.length; i += READ_BATCH_SIZE) {
-    const batch = need.slice(i, i + READ_BATCH_SIZE);
-    const settled = await Promise.allSettled(
-      batch.map(async (source) => ({
-        url: source.url,
-        text: await fetchPage(source.url),
-      })),
-    );
+  await withSpinner(`Reading ${need.length} page(s)...`, async () => {
+    for (let i = 0; i < need.length; i += READ_BATCH_SIZE) {
+      const batch = need.slice(i, i + READ_BATCH_SIZE);
+      const settled = await Promise.allSettled(
+        batch.map(async (source) => ({
+          url: source.url,
+          text: await fetchPage(source.url),
+        })),
+      );
 
-    settled.forEach((item, index) => {
-      const source = batch[index];
-      if (item.status === "fulfilled") {
-        fullTexts.set(source.url, item.value.text);
-        pagesRead++;
-      } else {
-        fullTexts.set(source.url, source.text);
-      }
-    });
-  }
+      settled.forEach((item, index) => {
+        const source = batch[index];
+        if (item.status === "fulfilled") {
+          fullTexts.set(source.url, item.value.text);
+          pagesRead++;
+        } else {
+          fullTexts.set(source.url, source.text);
+        }
+      });
+    }
+  });
 
-  console.log(`   Read ${pagesRead}/${need.length} full pages (others use snippets)`);
+  const fallbackCount = need.length - pagesRead;
+  success(
+    `Read ${pagesRead}/${need.length} page(s) in full` +
+      (fallbackCount > 0
+        ? ` - ${fallbackCount} fell back to search snippets`
+        : ""),
+  );
 
   return {
     results: state.results.map((r) =>

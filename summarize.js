@@ -1,6 +1,7 @@
 import { callLLM } from "./llmCall.js";
 import { summaryModel, summaryBackup } from "./model.js";
 import { textOf } from "./jsonHelpers.js";
+import { section, success, warn, withSpinner } from "./ui.js";
 
 // Letters and digits only, lowercase.
 // "Weight‑Loss" and "Weight-Loss" become the same text.
@@ -80,13 +81,13 @@ export function reportIsUsable(report) {
 
 // Write the research report from the evidence notes only.
 export async function summarizeNode(state) {
-  console.log("📝 Writing the report...");
+  section("WRITING THE REPORT");
 
   if (state.notes.length === 0) {
-    console.log("   ⚠️  No evidence notes were found, so no report can be written.");
+    warn("No evidence notes were found - no report can be written.");
     return {
       summary:
-        "⚠️ The available sources did not contain usable evidence notes, so no report could be written.",
+        "The available sources did not contain usable evidence notes, so no report could be written.",
     };
   }
 
@@ -154,7 +155,10 @@ Write a clear, structured report.
 
   let response;
   try {
-    response = await callLLM(summaryModel, summaryBackup, prompt, isGood);
+    response = await withSpinner(
+      `Drafting the report from ${state.notes.length} evidence note(s)...`,
+      () => callLLM(summaryModel, summaryBackup, prompt, isGood),
+    );
   } catch (error) {
     throw new Error(
       `Could not write the report: ${String(error.message).slice(0, 120)}`,
@@ -167,5 +171,7 @@ Write a clear, structured report.
       "Could not write the report: every model returned an empty or unusable answer.",
     );
   }
+  const wordCount = summary.split(/\s+/).filter(Boolean).length;
+  success(`Report drafted - ${wordCount} words`);
   return { summary };
 }

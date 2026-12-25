@@ -3,8 +3,8 @@
 //                ▲                                            |
 //                |----------- retry (max 3 searches) ---------|
 //                |                                            ▼
-//                └─ review: b (block) loops to review       verify (claim audit) -> END
-//                           a (add queries) → search → review
+//                └─ review: block loops to review           verify (claim audit) -> END
+//                           add queries -> search -> review
 
 import { randomUUID } from "node:crypto";
 import {
@@ -25,7 +25,7 @@ import { notesNode } from "./notes.js";
 import { summarizeNode } from "./summarize.js";
 import { critiqueNode } from "./critique.js";
 import { verifyNode } from "./verify.js";
-import { saveReport } from "./report.js";
+import { saveReport, formatTerminalReport } from "./report.js";
 
 // Shared state passed between nodes.
 const ResearchState = Annotation.Root({
@@ -135,22 +135,30 @@ export async function runResearch(question, { interactive = true } = {}) {
     }
 
     const decision = interactive
-      ? askHumanForReview(request)
+      ? await askHumanForReview(request)
       : { action: "continue" };
+
+    if (decision?.action === "cancel") return "";
+
     result = await app.invoke(new Command({ resume: decision }), config);
   }
 
-  console.log("\n📄 FINAL RESEARCH REPORT");
-  console.log("=".repeat(40));
-  console.log(result.finalAnswer);
-
   const file = saveReport(
     question,
-    result.finalAnswer,
+    result.summary,
     result.claims,
     result.results,
   );
-  console.log(`\n💾 Saved to ${file}`);
+
+  console.log(
+    formatTerminalReport({
+      question,
+      summary: result.summary,
+      claims: result.claims,
+      results: result.results,
+      file,
+    }),
+  );
 
   return result.finalAnswer;
 }

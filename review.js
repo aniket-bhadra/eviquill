@@ -2,10 +2,21 @@
 //   Enter = continue, b = block domains, a = add search queries.
 // reviewNode pauses with LangGraph interrupt(); runResearch asks and resumes it.
 
-import readlineSync from "readline-sync";
 import { interrupt } from "@langchain/langgraph";
+import { select, text, isCancel, cancel } from "@clack/prompts";
 import { MAX_USER_QUERIES } from "./config.js";
 import { isBlockedUrl, normalizeDomain } from "./search.js";
+import {
+  section,
+  line,
+  info,
+  warn,
+  panel,
+  panelWidth,
+  panelInnerWidth,
+  wrapLine,
+  color as pc,
+} from "./ui.js";
 
 function domainOf(url) {
   try {
@@ -57,7 +68,8 @@ export function applyReviewDecision(state, decision) {
     if (results.length === 0) {
       return {
         reviewAction: "review",
-        reviewNotice: "No sources left. Type a to add search queries first.",
+        reviewNotice:
+          "No sources left. Pick 'Add extra search queries' first.",
       };
     }
     return { reviewAction: "continue", reviewNotice: "", extraQueries: [] };
@@ -100,7 +112,7 @@ export function applyReviewDecision(state, decision) {
       return {
         reviewAction: "review",
         reviewNotice:
-          "No query entered. Type a and enter one or more search queries.",
+          "No query entered. Pick 'Add extra search queries' and enter one or more queries.",
       };
     }
     return {
@@ -112,7 +124,7 @@ export function applyReviewDecision(state, decision) {
 
   return {
     reviewAction: "review",
-    reviewNotice: `Unknown choice "${action}". Press Enter, b, or a.`,
+    reviewNotice: `Unknown choice "${action}". Please pick an option from the menu.`,
   };
 }
 
@@ -124,68 +136,106 @@ export async function reviewNode(state) {
 }
 
 // CLI prompt for one review pause.
-export function askHumanForReview(request) {
-  console.log(`\n${"─".repeat(50)}`);
-  console.log(`👀 Search review — round ${request.round}`);
-  if (request.notice) console.log(`   ${request.notice}`);
+export async function askHumanForReview(request) {
+  section(`YOUR REVIEW - SEARCH ROUND ${request.round}`);
+
+  if (request.notice) info(request.notice);
+
+  const inner = panelInnerWidth();
+  const lines = [];
   if (request.blockedDomains?.length) {
-    console.log(`   Blocked domains: ${request.blockedDomains.join(", ")}`);
+    lines.push(pc.bold("Blocked domains"));
+    request.blockedDomains.forEach((d) => {
+      lines.push(...wrapLine(`- ${d}`, inner, "  ", "    "));
+    });
+    lines.push("");
   }
 
   if (request.queries?.length) {
-    console.log("   Latest search queries:");
-    request.queries.forEach((q) => console.log(`     • ${q}`));
+    lines.push(pc.bold("Latest search queries"));
+    request.queries.forEach((q) => {
+      lines.push(...wrapLine(`- ${q}`, inner, "  ", "    "));
+    });
+    lines.push("");
   }
 
   if (request.sources?.length) {
-    console.log(`   Sources (${request.sources.length}):`);
-    request.sources.forEach((s) => {
-      const title =
-        s.title.length > 100 ? `${s.title.slice(0, 97)}...` : s.title;
-      console.log(`     ${s.n}. ${title} — ${s.domain}`);
-      console.log(`        ${s.url}`);
+    lines.push(pc.bold(`Sources (${request.sources.length})`));
+    request.sources.forEach((s, i) => {
+      const title = String(s.title || "Untitled").replace(/\s+/g, " ").trim();
+      lines.push(...wrapLine(`${s.n}. ${title}`, inner, "", "   "));
+      lines.push(
+        ...wrapLine(`${s.domain} - ${s.url}`, inner, "   ", "      "),
+      );
+      if (i < request.sources.length - 1) lines.push("");
     });
   } else {
-    console.log("   Sources: none");
+    warn("No sources yet.");
   }
 
-  while (true) {
-    const answer = readlineSync
-      .question(
-        "\nAre you happy with these results? (Enter = continue, b = block sites, a = add queries): ",
-      )
-      .trim()
-      .toLowerCase();
+  if (lines.length > 0) {
+    console.log("");
+    console.log(panel(lines.join("\n"), { width: panelWidth() }));
+  }
+  console.log("");
+  line(pc.dim("Use the arrow keys to pick an option, then press Enter."));
+  console.log("");
 
-    if (!answer || answer === "c" || answer === "continue") {
+  while (true) {
+    const action = await select({
+      message: `Are you happy with these results? (round ${request.round})`,
+      showInstructions: false,
+      options: [
+        {
+          value: "continue",
+          label: "Continue",
+          hint: "read the pages and write the report",
+        },
+        {
+          value: "block",
+          label: "Block sites/domains",
+          hint: "remove sources you do not trust",
+        },
+        {
+          value: "add",
+          label: "Add extra search queries",
+          hint: "search more before reading",
+        },
+      ],
+    });
+
+    if (isCancel(action)) {
+      cancel("Research cancelled.");
+      return { action: "cancel" };
+    }
+
+    if (action === "continue") {
       return { action: "continue" };
     }
 
-    if (answer === "b" || answer === "block") {
-      const domains = readlineSync
-        .question(
-          "Block which sites/domains? (comma-separated, e.g. example.com, badsite.org): ",
-        )
-        .trim();
-      return { action: "block", domains };
+    if (action === "block") {
+      const domains = await text({
+        message: "Block which sites/domains? (comma-separated)",
+        placeholder: "example.com, badsite.org",
+      });
+      if (isCancel(domains)) continue;
+      return { action: "block", domains: String(domains).trim() };
     }
 
-    if (answer === "a" || answer === "add") {
-      const raw = readlineSync
-        .question("Add extra search queries (comma-separated): ")
-        .trim();
+    if (action === "add") {
+      const raw = await text({
+        message: "Add extra search queries (comma-separated)",
+        placeholder: "e.g. latest AI hiring trends 2026",
+      });
+      if (isCancel(raw)) continue;
       const queries = parseQueries(raw);
       if (queries.length > MAX_USER_QUERIES) {
-        console.log(
-          `   Only the first ${MAX_USER_QUERIES} extra queries will be used.`,
-        );
+        info(`Only the first ${MAX_USER_QUERIES} extra queries will be used.`);
       }
       return {
         action: "add",
         queries: queries.slice(0, MAX_USER_QUERIES).join(", "),
       };
     }
-
-    console.log("Please press Enter, or type b (block sites) or a (add queries).");
   }
 }

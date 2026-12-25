@@ -1,3 +1,5 @@
+import { info, warn } from "./ui.js";
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // If a model says "try again in 25s", return 25. Otherwise null.
@@ -14,7 +16,7 @@ export async function callOne(model, input) {
   } catch (error) {
     const wait = secondsToWait(error);
     if (wait === null || wait > 40) throw error;
-    console.log(`   ⏳ Rate limit. Waiting ${Math.ceil(wait)}s...`);
+    info(`Rate limit reached - waiting ${Math.ceil(wait)}s before retrying...`);
     await sleep(wait * 1000 + 500);
     return await model.invoke(input);
   }
@@ -39,13 +41,13 @@ export async function callLLM(
     try {
       const result = await callOne(models[i], input);
       if (isGood(result)) return result;
-      console.log(
-        `   ⚠️  ${label} gave an unusable answer.${hasNext ? " Trying next..." : ""}`,
+      warn(
+        `${label} gave an unusable answer.${hasNext ? " Trying next model..." : ""}`,
       );
       lastError = new Error("model gave an unusable answer");
     } catch (error) {
-      console.log(
-        `   ⚠️  ${label} failed (${String(error.message).slice(0, 80)}).${hasNext ? " Trying next..." : ""}`,
+      warn(
+        `${label} failed (${String(error.message).slice(0, 80)}).${hasNext ? " Trying next model..." : ""}`,
       );
       lastError = error;
     }

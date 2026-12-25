@@ -5,6 +5,7 @@ const USE_FULL_PAGE = false;
 const MAX_CHARS = 1500;
 
 import { KEEP_PER_QUERY, SEARCH_RESULTS_PER_QUERY } from "./config.js";
+import { section, line, bullet, success, warn, withSpinner } from "./ui.js";
 
 // Minimal default blocklist: only sites that make no sense for text research.
 // Everything else can be blocked by the human at the review step.
@@ -120,13 +121,28 @@ export async function searchNode(state) {
   }
 
   const round = isExtra ? Math.max(1, state.attempts) : state.attempts + 1;
-  console.log(`\n🔎 Searching (round ${round}${isExtra ? ", extra queries" : ""})`);
+  section(
+    `SEARCHING - ROUND ${round}${isExtra ? " (EXTRA QUERIES)" : ""}`,
+  );
+  line(
+    isExtra
+      ? "Running your extra queries:"
+      : state.attempts === 0
+        ? "Running the planned queries:"
+        : "Searching for missing evidence:",
+  );
+  searches.forEach((s) => bullet(`"${s.query}"`));
+  console.log("");
 
   // allSettled: if one search fails, the others still work.
-  const settled = await Promise.allSettled(
-    searches.map((s) =>
-      searchWeb(s.query, s.perspective, state.userBlocked ?? []),
-    ),
+  const settled = await withSpinner(
+    `Searching ${searches.length} quer${searches.length === 1 ? "y" : "ies"}...`,
+    () =>
+      Promise.allSettled(
+        searches.map((s) =>
+          searchWeb(s.query, s.perspective, state.userBlocked ?? []),
+        ),
+      ),
   );
 
   const newResults = [];
@@ -136,9 +152,7 @@ export async function searchNode(state) {
       newResults.push(...item.value);
     } else {
       failed++;
-      console.log(
-        `   ⚠️  "${searches[i].query}" failed: ${item.reason.message}`,
-      );
+      warn(`"${searches[i].query}" failed: ${item.reason.message}`);
     }
   });
 
@@ -164,7 +178,9 @@ export async function searchNode(state) {
   const unique = [...uniqueByUrl.values()];
   const added = unique.filter((r) => !oldUrls.has(r.url)).length;
 
-  console.log(`   Found ${unique.length} unique sources`);
+  success(
+    `Found ${unique.length} unique source(s) - ${added} new this round`,
+  );
 
   return {
     results: unique,
