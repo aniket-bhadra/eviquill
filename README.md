@@ -5,6 +5,7 @@
 <p align="center"><strong>Research with evidence - every claim traced to its source.</strong></p>
 
 <p align="center">
+  <a href="https://www.npmjs.com/package/eviquill"><img src="https://img.shields.io/npm/v/eviquill?color=34C08B" alt="npm version"/></a>
   <img src="https://img.shields.io/badge/license-MIT-34C08B" alt="MIT license"/>
   <img src="https://img.shields.io/badge/node-%3E%3D22.22.2-34C08B" alt="Node.js version"/>
   <img src="https://img.shields.io/badge/built%20with-LangGraph.js-34C08B" alt="Built with LangGraph.js"/>
@@ -41,29 +42,29 @@
 
 ## 📷 Screenshots
 
-| Start screen | Source review |
-| --- | --- |
+| Start screen                                                      | Source review                                                  |
+| ----------------------------------------------------------------- | -------------------------------------------------------------- |
 | <img src="READMEASSETS/demo-01.png" alt="EviQuill start screen"/> | <img src="READMEASSETS/demo-02.png" alt="Source review menu"/> |
 
-| Answer | Claim audit |
-| --- | --- |
+| Answer                                                 | Claim audit                                             |
+| ------------------------------------------------------ | ------------------------------------------------------- |
 | <img src="READMEASSETS/demo-03.png" alt="Answer box"/> | <img src="READMEASSETS/demo-04.png" alt="Claim audit"/> |
 
 ## ⚙️ How it works
 
 <img src="READMEASSETS/demo-flow.png" alt="EviQuill agent flow: translate, search, review, read, take notes, summarize, critique, verify, save" width="100%"/>
 
-| Stage | File | What happens |
-| --- | --- | --- |
-| Translate | `translate.js` | Splits the question into up to 5 sub-questions and plans up to 4 English search queries from different angles: general, supporting, opposing, and additional. |
-| Search | `search.js` | Runs Tavily searches in parallel, filters blocked domains, keeps up to 2 results per query, and deduplicates URLs across rounds. |
-| Review | `review.js` | Pauses with LangGraph `interrupt()` and shows the latest queries and collected sources. You decide what happens next. |
-| Read | `read.js` | Fetches unread pages 4 at a time, extracts article text with Readability/JSDOM, keeps up to 5000 characters per page, and falls back to the search snippet if a page cannot be read. |
-| Take notes | `notes.js` | Extracts up to 3 evidence notes per source. Each note is a short fact plus an exact quote verified by code against the page text. |
-| Summarize | `summarize.js` | Writes a short English report from evidence notes only, with one source link per factual sentence. Empty or unlinked drafts are rejected and the next model is tried. |
-| Critique | `critique.js` | Checks whether the report answers each sub-question with source-backed evidence and includes both supporting and opposing evidence. Suggests up to 2 follow-up queries when coverage is thin. |
-| Verify | `verify.js` | Audits every factual sentence, validates citations and quotes in code, runs a second-model meaning check, and records verdicts. |
-| Save | `report.js` | Prints the terminal report and writes the Markdown file to `reports/report-<timestamp>.md`. |
+| Stage      | File           | What happens                                                                                                                                                                                  |
+| ---------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Translate  | `translate.js` | Splits the question into up to 5 sub-questions and plans up to 4 English search queries from different angles: general, supporting, opposing, and additional.                                 |
+| Search     | `search.js`    | Runs Tavily searches in parallel, filters blocked domains, keeps up to 2 results per query, and deduplicates URLs across rounds.                                                              |
+| Review     | `review.js`    | Pauses with LangGraph `interrupt()` and shows the latest queries and collected sources. You decide what happens next.                                                                         |
+| Read       | `read.js`      | Fetches unread pages 4 at a time, extracts article text with Readability/JSDOM, keeps up to 5000 characters per page, and falls back to the search snippet if a page cannot be read.          |
+| Take notes | `notes.js`     | Extracts up to 3 evidence notes per source. Each note is a short fact plus an exact quote verified by code against the page text.                                                             |
+| Summarize  | `summarize.js` | Writes a short English report from evidence notes only, with one source link per factual sentence. Empty or unlinked drafts are rejected and the next model is tried.                         |
+| Critique   | `critique.js`  | Checks whether the report answers each sub-question with source-backed evidence and includes both supporting and opposing evidence. Suggests up to 2 follow-up queries when coverage is thin. |
+| Verify     | `verify.js`    | Audits every factual sentence, validates citations and quotes in code, runs a second-model meaning check, and records verdicts.                                                               |
+| Save       | `report.js`    | Prints the terminal report and writes the Markdown file to `reports/report-<timestamp>.md`.                                                                                                   |
 
 The search/critique loop runs at most 3 search rounds: 1 planned round plus up to 2 critic retries. Every retry goes back through `search -> review`, so you see new sources before any page is read. Extra queries added during review do not use up a retry round.
 
@@ -81,11 +82,11 @@ Every factual sentence must pass three checks before it counts as supported:
    - Every percentage or decimal number in the sentence appears in the quote.
 3. **Meaning check.** A different model compares the quote against the claim, with nearby context to resolve pronouns. The answer must be `yes`; `partly` or `no` downgrades the claim to `unsupported`.
 
-| Verdict | Example: the report says "AI makes coding faster" |
-| --- | --- |
-| Supported | The source says AI speeds up coding. |
-| Unsupported | The source and notes do not mention speed. |
-| Contradicted | The source says AI did not speed up coding. |
+| Verdict      | Example: the report says "AI makes coding faster" |
+| ------------ | ------------------------------------------------- |
+| Supported    | The source says AI speeds up coding.              |
+| Unsupported  | The source and notes do not mention speed.        |
+| Contradicted | The source says AI did not speed up coding.       |
 
 Each audited claim shows the claim, the exact quote, and the source link.
 
@@ -98,27 +99,46 @@ Each audited claim shows the claim, the exact quote, and the source link.
 - Internet connection
 - API keys for all four variables' providers below
 
-| Variable | Purpose |
-| --- | --- |
-| `TAVILY_API_KEY` | Web search |
-| `GOOGLE_API_KEY` | Google Gemini models |
-| `GROQ_API_KEY` | Groq GPT-OSS and Qwen models |
+| Variable                | Purpose                                 |
+| ----------------------- | --------------------------------------- |
+| `TAVILY_API_KEY`        | Web search                              |
+| `GOOGLE_API_KEY`        | Google Gemini models                    |
+| `GROQ_API_KEY`          | Groq GPT-OSS and Qwen models            |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare Workers AI account for Gemma |
-| `CLOUDFLARE_API_TOKEN` | Cloudflare Workers AI token for Gemma |
+| `CLOUDFLARE_API_TOKEN`  | Cloudflare Workers AI token for Gemma   |
 
 EviQuill is tuned for free-tier limits and spreads calls across providers.
 
 ## 🚀 Quick start
 
+EviQuill is available on [npm](https://www.npmjs.com/package/eviquill).
+
+### Run with npx (recommended)
+
+In the folder you want to work in, create a `.env` file:
+
+```env
+TAVILY_API_KEY=
+GOOGLE_API_KEY=
+GROQ_API_KEY=
+CLOUDFLARE_ACCOUNT_ID=
+CLOUDFLARE_API_TOKEN=
+```
+
+Fill in your keys, then run:
+
+```bash
+npx eviquill
+```
+
+### Run from source
+
 ```bash
 git clone https://github.com/aniket-bhadra/eviquill.git
 cd eviquill
 npm install
-```
-
-```bash
 cp .env.example .env            # macOS / Linux
-Copy-Item .env.example .env     # Windows PowerShell
+# Copy-Item .env.example .env   # Windows PowerShell
 ```
 
 Fill in the keys in `.env`, then start the CLI:
@@ -143,14 +163,14 @@ The default blocklist is `youtube.com`, `youtu.be`, `studocu.com`, and `docsity.
 
 Model choices live in `model.js`; retry behavior lives in `llmCall.js`. Each stage tries its main model, then backups in order. If a provider asks for a wait of 40 seconds or less, EviQuill waits and retries once before moving on.
 
-| Stage | Main | Fallbacks |
-| --- | --- | --- |
-| Plan | Cloudflare Gemma 4 (`@cf/google/gemma-4-26b-a4b-it`) | Gemini 3.5 Flash Lite |
-| Evidence notes | Gemini 3.5 Flash Lite | Gemma 4, Groq GPT-OSS 20B |
-| Report writer | Gemini 3.5 Flash Lite | Groq GPT-OSS 120B, Gemma 4 |
-| Coverage critic | Gemini 3.5 Flash Lite | Gemma 4 |
-| Claim auditor | Gemini 3.5 Flash Lite | Groq Qwen 3.8 27B, Gemma 4 |
-| Meaning judge | Groq GPT-OSS 120B | Gemma 4, Gemini 3.5 Flash Lite |
+| Stage           | Main                                                 | Fallbacks                      |
+| --------------- | ---------------------------------------------------- | ------------------------------ |
+| Plan            | Cloudflare Gemma 4 (`@cf/google/gemma-4-26b-a4b-it`) | Gemini 3.5 Flash Lite          |
+| Evidence notes  | Gemini 3.5 Flash Lite                                | Gemma 4, Groq GPT-OSS 20B      |
+| Report writer   | Gemini 3.5 Flash Lite                                | Groq GPT-OSS 120B, Gemma 4     |
+| Coverage critic | Gemini 3.5 Flash Lite                                | Gemma 4                        |
+| Claim auditor   | Gemini 3.5 Flash Lite                                | Groq Qwen 3.8 27B, Gemma 4     |
+| Meaning judge   | Groq GPT-OSS 120B                                    | Gemma 4, Gemini 3.5 Flash Lite |
 
 ## 📄 Output
 
@@ -160,20 +180,20 @@ The terminal shows a header with source and claim counts, an `ANSWER` box, the c
 
 Limits are constants in `config.js`. Restart EviQuill after editing them.
 
-| Constant | Default | Meaning |
-| --- | --- | --- |
-| `MAX_SEARCH_ROUNDS` | 3 | Total search rounds |
-| `MAX_SUB_QUESTIONS` | 5 | Sub-questions kept from the planner |
-| `MAX_QUERIES` | 4 | Planned queries in round 1 |
-| `SEARCH_RESULTS_PER_QUERY` | 5 | Results requested per query |
-| `KEEP_PER_QUERY` | 2 | Results kept per query |
-| `MAX_RETRY_QUERIES` | 2 | Critic queries per retry round |
-| `MAX_USER_QUERIES` | 4 | Extra queries per review |
-| `MAX_PAGE_CHARS` | 5000 | Page text kept per source |
-| `READ_BATCH_SIZE` | 4 | Pages fetched at once |
-| `PAGE_FETCH_TIMEOUT_MS` | 12000 | Page fetch timeout |
-| `MAX_NOTES_PER_SOURCE` | 3 | Notes per source |
-| `NOTES_BATCH_SIZE` | 2 | Sources processed at once |
+| Constant                   | Default | Meaning                             |
+| -------------------------- | ------- | ----------------------------------- |
+| `MAX_SEARCH_ROUNDS`        | 3       | Total search rounds                 |
+| `MAX_SUB_QUESTIONS`        | 5       | Sub-questions kept from the planner |
+| `MAX_QUERIES`              | 4       | Planned queries in round 1          |
+| `SEARCH_RESULTS_PER_QUERY` | 5       | Results requested per query         |
+| `KEEP_PER_QUERY`           | 2       | Results kept per query              |
+| `MAX_RETRY_QUERIES`        | 2       | Critic queries per retry round      |
+| `MAX_USER_QUERIES`         | 4       | Extra queries per review            |
+| `MAX_PAGE_CHARS`           | 5000    | Page text kept per source           |
+| `READ_BATCH_SIZE`          | 4       | Pages fetched at once               |
+| `PAGE_FETCH_TIMEOUT_MS`    | 12000   | Page fetch timeout                  |
+| `MAX_NOTES_PER_SOURCE`     | 3       | Notes per source                    |
+| `NOTES_BATCH_SIZE`         | 2       | Sources processed at once           |
 
 ## 🗂️ Project layout
 

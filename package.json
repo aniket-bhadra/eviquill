@@ -1,12 +1,13 @@
 {
   "name": "eviquill",
   "version": "2.1.0",
-  "description": "A CLI research agent built with LangGraph.js that audits every claim against its sources",
+  "description": "Multi-LLM AI research agent for the terminal: human-reviewed sources, quote-backed reports, and claim audits",
   "type": "module",
   "main": "index.js",
   "bin": {
     "eviquill": "index.js"
   },
+  "files": ["*.js", ".env.example"],
   "author": "Aniket Bhadra <aniketbhadra2@gmail.com> (https://github.com/aniket-bhadra)",
   "license": "MIT",
   "repository": {
